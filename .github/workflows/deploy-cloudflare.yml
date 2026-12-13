@@ -1,0 +1,73 @@
+name: Deploy Cloudflare Pages (Free Tier)
+
+on:
+  push:
+    branches: [main, master, develop, dev]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Build & Deploy Loja + Painel Admin (Cloudflare Pages)
+    runs-on: ubuntu-latest
+    if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    permissions:
+      contents: read
+      deployments: write
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Verificar TypeScript e testes de segurança antes do deploy
+        run: |
+          npm run lint
+          npm run lint:rules
+          npx tsx admin-access.test.ts
+          npx tsx firestore.rules.test.ts
+          npx tsx security-audit.test.ts
+
+      - name: Compilar Loja Pública (dist-store)
+        env:
+          VITE_APP_TARGET: store
+          VITE_API_BASE_URL: ""
+          VITE_STOREFRONT_URL: https://vass-acessorios.pages.dev
+        run: npm run build:store
+
+      - name: Publicar Loja + API Functions em vass-acessorios.pages.dev
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist-store --project-name=vass-acessorios --branch=${{ github.head_ref || github.ref_name }}
+
+      - name: Compilar Painel Administrativo (dist-admin)
+        env:
+          VITE_APP_TARGET: admin
+          VITE_API_BASE_URL: https://vass-acessorios.pages.dev
+          VITE_STOREFRONT_URL: https://vass-acessorios.pages.dev
+        run: npm run build:admin
+
+      - name: Preparar saída isolada do Painel Admin (sem duplicar Functions)
+        run: |
+          rm -rf /tmp/cf-admin-stage
+          mkdir -p /tmp/cf-admin-stage
+          cp -R dist-admin/. /tmp/cf-admin-stage/
+
+      - name: Publicar Painel Admin em vass-acessorios-admin.pages.dev
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: /tmp/cf-admin-stage
+          command: pages deploy . --project-name=vass-acessorios-admin --branch=${{ github.head_ref || github.ref_name }}

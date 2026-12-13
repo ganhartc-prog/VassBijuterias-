@@ -1,0 +1,103 @@
+/**
+ * Verificação estrutural das regras de segurança Firestore e Firebase Storage
+ * para a arquitetura separada (Loja Pública + Painel Admin Independente).
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const firestoreRulesPath = path.resolve(process.cwd(), 'firestore.rules');
+const storageRulesPath = path.resolve(process.cwd(), 'storage.rules');
+const rulesText = fs.readFileSync(firestoreRulesPath, 'utf-8');
+const storageRulesText = fs.readFileSync(storageRulesPath, 'utf-8');
+
+// 1. Default-deny catch-all (Firestore & Storage)
+assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
+assert.match(storageRulesText, /match \/\{allPaths=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
+
+// 2. Verified email & exclusive test admin gate (rotaao.inc@gmail.com only)
+assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
+assert.match(rulesText, /request\.auth\.token\.email == 'rotaao\.inc@gmail\.com'/);
+assert.ok(
+  !rulesText.includes('ameliaernesto55@gmail.com'),
+  'ameliaernesto55@gmail.com must NOT be authorized in firestore.rules during test phase',
+);
+assert.ok(
+  !rulesText.includes('fed.tech1002@gmail.com'),
+  'fed.tech1002@gmail.com must NOT be authorized in firestore.rules',
+);
+
+assert.match(storageRulesText, /request\.auth\.token\.email_verified == true/);
+assert.match(storageRulesText, /request\.auth != null && request\.auth\.token\.email == 'rotaao\.inc@gmail\.com'/);
+assert.ok(!storageRulesText.includes('ameliaernesto55@gmail.com'));
+assert.ok(!storageRulesText.includes('fed.tech1002@gmail.com'));
+assert.match(storageRulesText, /allow create, update: if isVerifiedAdmin\(\)/);
+assert.match(storageRulesText, /allow delete: if isVerifiedAdmin\(\)/);
+assert.match(storageRulesText, /match \/vass-acessorios\/private\/\{fileName\}/);
+assert.match(storageRulesText, /isValidImageFileName\(fileName\)/);
+
+// 3. Path variable hardening & strict admin marker access
+assert.match(rulesText, /function isValidId\(id\)/);
+assert.match(rulesText, /match \/admins\/\{userId\}\s*\{\s*allow get: if isValidId\(userId\) && isAdmin\(\);/);
+
+// 4. Strict validation helpers & server timestamps
+for (const helper of [
+  'isValidCategory',
+  'isValidProduct',
+  'isValidUser',
+  'isValidAdminMarker',
+  'isValidOrder',
+  'isValidOrderItem',
+  'isValidOrderHistory',
+  'isValidStockMovement',
+  'isValidCampaign',
+  'isValidBrandAsset',
+  'isValidBrandIdentityDraft',
+  'isValidAiUsageLog',
+  'isValidStudioConfig',
+  'isValidStoreSettings',
+  'isValidOrderCounter',
+]) {
+  assert.ok(rulesText.includes(`function ${helper}(`), `Missing helper: ${helper}`);
+}
+
+assert.match(rulesText, /incoming\(\)\.createdAt == request\.time/);
+assert.match(rulesText, /incoming\(\)\.updatedAt == request\.time/);
+assert.match(rulesText, /'pagamento_confirmado'/);
+assert.match(rulesText, /'aguardando_pagamento'/);
+assert.match(rulesText, /'aguardando_confirmacao'/);
+
+// 5. Master Gate & Atomicity for Order Items and Order History
+assert.match(rulesText, /getAfter\(\/databases\/\$\(database\)\/documents\/orders\/\$\(orderId\)\)/);
+
+// 6. Query Enforcer for verified Orders list, Draft/Approval isolation & Atomic Counters
+assert.match(
+  rulesText,
+  /allow list:\s*if isAdmin\(\) \|\| \(isVerifiedUser\(\) && resource\.data\.userId == request\.auth\.uid\)/,
+);
+assert.match(rulesText, /match \/stockMovements\/\{movementId\}/);
+assert.match(rulesText, /incoming\(\)\.lastSeq == existing\(\)\.lastSeq \+ 1/);
+
+// 7. Isolamento rascunho/aprovação/publicação (Identidade Visual & Biblioteca de Assets)
+assert.match(
+  rulesText,
+  /match \/brandIdentityDraft\/\{draftId\}\s*\{\s*allow get: if isValidId\(draftId\) && isAdmin\(\);\s*allow list: if isAdmin\(\);/,
+);
+assert.match(
+  rulesText,
+  /match \/brandAssets\/\{assetId\}[\s\S]*existing\(\)\.status == 'approved' &&[\s\S]*existing\(\)\.publishedToStore == true/,
+);
+assert.match(
+  rulesText,
+  /match \/brandAssets\/\{assetId\}[\s\S]*resource\.data\.status == 'approved' &&[\s\S]*resource\.data\.publishedToStore == true/,
+);
+assert.match(rulesText, /'publishedHeroDesktopUrl'/);
+assert.match(rulesText, /'publishedHeroMobileUrl'/);
+assert.match(rulesText, /'publishedPromoBannerUrl'/);
+assert.match(rulesText, /'publishedHeroSlides'/);
+assert.match(rulesText, /'heroSlidesDraft'/);
+assert.match(rulesText, /'publishedToProduct'/);
+
+console.log(
+  'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e acesso exclusivo rotaao.inc@gmail.com).',
+);

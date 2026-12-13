@@ -1,0 +1,396 @@
+{
+  "entities": {
+    "Category": {
+      "title": "Category",
+      "description": "Categoria editorial de bijuterias da boutique VASS-ACESSÓRIOS",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 60 },
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "maxLength": 280 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "displayOrder": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "description", "imageUrl", "displayOrder", "active", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Peça real de bijuteria ou acessório feminino com preço em Kz (AOA)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 100 },
+        "categoryId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryName": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 600 },
+        "priceAoa": { "type": "number" },
+        "compareAtPriceAoa": { "type": "number" },
+        "stock": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "galleryUrls": { "type": "array" },
+        "featured": { "type": "boolean" },
+        "isNew": { "type": "boolean" },
+        "isBestSeller": { "type": "boolean" },
+        "salesCount": { "type": "integer" },
+        "isPromotion": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "material": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "categoryId", "categoryName", "description", "priceAoa", "stock", "imageUrl", "featured", "active", "material", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil privado da cliente ou proprietária com dados de entrega em Angola",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "city": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["customer", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "phone", "city", "address", "role", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marcador de privilégio administrativo atribuído pela administração",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["test_admin", "store_owner", "manager"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "active", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Encomenda real de cliente em Kz com Multicaixa Express ou Dinheiro Físico",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 24 },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 80 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "province": { "type": "string", "maxLength": 60 },
+        "municipality": { "type": "string", "maxLength": 60 },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 80 },
+        "deliveryAddress": { "type": "string", "maxLength": 200 },
+        "paymentMethod": { "type": "string", "enum": ["multicaixa_express", "dinheiro_fisico"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "nova",
+            "aguardando_confirmacao",
+            "aguardando_pagamento",
+            "pagamento_confirmado",
+            "em_preparacao",
+            "em_entrega",
+            "concluida",
+            "cancelada",
+            "pendente",
+            "confirmado",
+            "entregue",
+            "cancelado"
+          ]
+        },
+        "itemCount": { "type": "integer" },
+        "subtotalAoa": { "type": "number" },
+        "deliveryFeeAoa": { "type": "number" },
+        "deliveryOption": { "type": "string", "maxLength": 80 },
+        "totalAoa": { "type": "number" },
+        "stockDeducted": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderNumber", "userId", "customerName", "customerEmail", "customerPhone", "city", "deliveryAddress", "paymentMethod", "status", "itemCount", "totalAoa", "notes", "createdAt", "updatedAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Linha de produto pertencente a uma encomenda",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 100 },
+        "unitPriceAoa": { "type": "number" },
+        "quantity": { "type": "integer" },
+        "subtotalAoa": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "productId", "productName", "unitPriceAoa", "quantity", "subtotalAoa", "imageUrl", "createdAt"]
+    },
+    "OrderHistoryEntry": {
+      "title": "OrderHistoryEntry",
+      "description": "Registo cronológico de alterações de estado de uma encomenda",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromStatus": { "type": "string", "maxLength": 40 },
+        "toStatus": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 240 },
+        "changedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "changedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "userId", "fromStatus", "toStatus", "note", "changedByUid", "changedByEmail", "createdAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Movimento auditável de inventário (entrada, saída, ajuste, venda, estorno)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 100 },
+        "sku": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["entrada", "saida", "ajuste", "venda", "estorno"] },
+        "delta": { "type": "integer" },
+        "previousStock": { "type": "integer" },
+        "newStock": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "referenceOrderNumber": { "type": "string", "maxLength": 24 },
+        "performedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "performedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "productId", "productName", "sku", "type", "delta", "previousStock", "newStock", "reason", "performedByUid", "performedByEmail", "createdAt"]
+    },
+    "MarketingCampaign": {
+      "title": "MarketingCampaign",
+      "description": "Criativo promocional gerado no Marketing Studio (exclusivamente editorial)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "productId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 100 },
+        "format": {
+          "type": "string",
+          "enum": [
+            "square_1080",
+            "story_1080_1920",
+            "landscape_1200_628",
+            "store_1_1",
+            "catalog_4_5",
+            "whatsapp_9_16",
+            "instagram_1_1",
+            "instagram_4_5",
+            "facebook_1_1",
+            "facebook_191_1"
+          ]
+        },
+        "headline": { "type": "string", "maxLength": 140 },
+        "caption": { "type": "string", "maxLength": 600 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["draft", "approved", "rejected"] },
+        "approvedByEmail": { "type": "string", "maxLength": 160 },
+        "publishedToProduct": { "type": "boolean" },
+        "isEditorialOnly": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "productId", "productName", "format", "headline", "caption", "imageUrl", "isEditorialOnly", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BrandAsset": {
+      "title": "BrandAsset",
+      "description": "Ativo visual da boutique com isolamento rascunho -> aprovação -> publicação",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["logo", "banner_hero", "banner_promo", "campaign", "product_photo", "gallery"] },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["draft", "approved", "rejected"] },
+        "publishedToStore": { "type": "boolean" },
+        "linkedProductId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByEmail": { "type": "string", "maxLength": 160 },
+        "approvedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "kind", "imageUrl", "status", "publishedToStore", "createdByUid", "createdByEmail", "createdAt", "updatedAt"]
+    },
+    "BrandIdentityDraft": {
+      "title": "BrandIdentityDraft",
+      "description": "Rascunho privado de identidade visual editável apenas no painel administrativo",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "logoVariant": { "type": "string", "enum": ["horizontal", "vertical", "emblem"] },
+        "slogan": { "type": "string", "maxLength": 100 },
+        "primaryColor": { "type": "string", "maxLength": 20 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "typographyDisplay": { "type": "string", "maxLength": 60 },
+        "typographyEditorial": { "type": "string", "maxLength": 60 },
+        "heroBannerDesktopUrl": { "type": "string", "maxLength": 500 },
+        "heroBannerMobileUrl": { "type": "string", "maxLength": 500 },
+        "promoBannerUrl": { "type": "string", "maxLength": 500 },
+        "heroSlidesDraft": { "type": "array" },
+        "updatedByEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "logoVariant", "slogan", "primaryColor", "accentColor", "typographyDisplay", "typographyEditorial", "heroBannerDesktopUrl", "heroBannerMobileUrl", "promoBannerUrl", "updatedByEmail", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Registo imutável de chamadas de IA, provedor, custo e resultado no VASS Creative Studio",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "enum": ["gemini", "nvidia", "apimix", "huggingface", "cloudflare"] },
+        "modelId": { "type": "string", "maxLength": 120 },
+        "phase": { "type": "string", "enum": ["analyze", "edit", "health_check", "copy"] },
+        "status": { "type": "string", "enum": ["success", "blocked_cost_control", "error"] },
+        "durationMs": { "type": "integer" },
+        "pricingMode": { "type": "string", "enum": ["free_tier", "free_quota_limited", "paid_per_use", "unverified"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "errorMessage": { "type": "string", "maxLength": 300 },
+        "performedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "performedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "providerId", "modelId", "phase", "status", "durationMs", "pricingMode", "note", "performedByUid", "performedByEmail", "createdAt"]
+    },
+    "StudioConfig": {
+      "title": "StudioConfig",
+      "description": "Limites de utilização e autorização explícita de providers pagos no estúdio",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthlyLimit": { "type": "integer" },
+        "allowPaidProviders": { "type": "boolean" },
+        "maxImageUploadMb": { "type": "integer" },
+        "updatedByEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "monthlyLimit", "allowPaidProviders", "maxImageUploadMb", "updatedByEmail", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Definições oficiais da loja, horários, pagamento, entregas e armazenamento",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 60 },
+        "slogan": { "type": "string", "maxLength": 100 },
+        "location": { "type": "string", "maxLength": 120 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "currency": { "type": "string", "enum": ["AOA"] },
+        "paymentMethods": { "type": "array" },
+        "storageProvider": { "type": "string", "enum": ["local_server", "firebase_storage"] },
+        "logoVariant": { "type": "string", "enum": ["horizontal", "vertical", "emblem"] },
+        "businessHours": { "type": "string", "maxLength": 140 },
+        "paymentInstructions": { "type": "string", "maxLength": 300 },
+        "lowStockThreshold": { "type": "integer" },
+        "deliveryZones": { "type": "array" },
+        "publishedHeroDesktopUrl": { "type": "string", "maxLength": 500 },
+        "publishedHeroMobileUrl": { "type": "string", "maxLength": 500 },
+        "publishedPromoBannerUrl": { "type": "string", "maxLength": 500 },
+        "publishedPrimaryColor": { "type": "string", "maxLength": 20 },
+        "publishedAccentColor": { "type": "string", "maxLength": 20 },
+        "publishedIdentityUpdatedAt": { "type": "string", "maxLength": 60 },
+        "publishedHeroSlides": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandName", "slogan", "location", "whatsapp", "contactEmail", "currency", "paymentMethods", "storageProvider", "updatedAt"]
+    },
+    "OrderCounter": {
+      "title": "OrderCounter",
+      "description": "Contador sequencial anual para numeração oficial VASS-YYYY-00001",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^orders_20[0-9]{2}$" },
+        "year": { "type": "integer" },
+        "lastSeq": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "year", "lastSeq", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Categorias de produtos da boutique"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catálogo de bijuterias disponíveis em Kz"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfis privados de clientes e proprietária"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Registo de contas administrativas autorizadas"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Encomendas de clientes"
+    },
+    "/orders/{orderId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Itens individuais de cada encomenda"
+    },
+    "/orders/{orderId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/OrderHistoryEntry" },
+      "description": "Histórico imutável de transições de estado da encomenda"
+    },
+    "/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Livro-razão auditável de movimentações de stock"
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/MarketingCampaign" },
+      "description": "Arquivo de campanhas editoriais do Marketing Studio"
+    },
+    "/brandAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/BrandAsset" },
+      "description": "Biblioteca de assets visuais com estado draft/approved e publicação controlada"
+    },
+    "/brandIdentityDraft/{draftId}": {
+      "schema": { "$ref": "#/entities/BrandIdentityDraft" },
+      "description": "Rascunhos privados de identidade visual acessíveis apenas pela administração"
+    },
+    "/aiUsageLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "Auditoria imutável de chamadas de IA do VASS Creative Studio"
+    },
+    "/studioConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StudioConfig" },
+      "description": "Configuração administrativa de limites e permissão de providers pagos"
+    },
+    "/storeSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Configurações gerais e identidade visual publicada da loja"
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/OrderCounter" },
+      "description": "Contadores sequenciais de encomendas por ano"
+    }
+  }
+}

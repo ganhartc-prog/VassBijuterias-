@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="VASS-ACESSÓRIOS">
+  <defs>
+    <linearGradient id="vassGold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E5BD70" />
+      <stop offset="55%" stop-color="#C49343" />
+      <stop offset="100%" stop-color="#9A712C" />
+    </linearGradient>
+    <radialGradient id="vassGlow" cx="50%" cy="45%" r="50%">
+      <stop offset="0%" stop-color="#28211B" />
+      <stop offset="100%" stop-color="#11100F" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#vassGlow)" />
+  <circle cx="256" cy="256" r="212" fill="none" stroke="url(#vassGold)" stroke-width="10" />
+  <circle cx="256" cy="256" r="190" fill="none" stroke="url(#vassGold)" stroke-width="3" opacity="0.45" />
+  <polygon points="256,120 272,136 256,152 240,136" fill="url(#vassGold)" />
+  <path
+    d="M148 192 L198 318 L248 192"
+    fill="none"
+    stroke="#FAF5EF"
+    stroke-width="22"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M266 318 L316 192 L366 318 M284 274 L348 274"
+    fill="none"
+    stroke="#FAF5EF"
+    stroke-width="22"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

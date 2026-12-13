@@ -1,0 +1,50 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Bloqueio global por omissão (Default-Deny)
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isAuthorizedAdminEmail() {
+      return request.auth != null && request.auth.token.email == 'rotaao.inc@gmail.com';
+    }
+
+    function isVerifiedAdmin() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        isAuthorizedAdminEmail();
+    }
+
+    function isValidImageFileName(fileName) {
+      return fileName.size() >= 5 &&
+        fileName.size() <= 160 &&
+        fileName.matches('^[a-zA-Z0-9._-]+\\.(png|jpg|jpeg|webp)$');
+    }
+
+    function isValidImageResource() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(png|jpeg|jpg|webp)');
+    }
+
+    // Imagens privadas/rascunho do estúdio administrativo (nunca públicas)
+    match /vass-acessorios/private/{fileName} {
+      allow read: if isVerifiedAdmin();
+      allow create, update: if isVerifiedAdmin() &&
+        isValidImageFileName(fileName) &&
+        isValidImageResource();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // Imagens publicadas da boutique (catálogo e campanhas)
+    match /vass-acessorios/{fileName} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() &&
+        isValidImageFileName(fileName) &&
+        isValidImageResource();
+      allow delete: if isVerifiedAdmin();
+    }
+  }
+}

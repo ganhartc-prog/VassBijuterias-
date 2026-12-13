@@ -1,0 +1,6 @@
+{
+  "name": "VASS-ACESSÓRIOS",
+  "description": "Boutique digital de bijuterias e acessórios femininos em Caála, Huambo, Angola. Elegância em cada detalhe.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

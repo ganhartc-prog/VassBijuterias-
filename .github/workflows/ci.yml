@@ -1,0 +1,71 @@
+name: VASS-ACESSÓRIOS CI
+
+on:
+  push:
+    branches: [main, master, develop, dev]
+  pull_request:
+    branches: [main, master, develop, dev]
+
+jobs:
+  verify:
+    name: TypeScript, Regras Firebase, Auditoria OWASP e Builds (Unified / Store / Admin)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Verificar tipos TypeScript
+        run: npm run lint
+
+      - name: Validar regras de segurança Firestore
+        run: npm run lint:rules
+
+      - name: Executar testes de separação Loja Pública / Painel Admin
+        run: npx tsx admin-access.test.ts
+
+      - name: Executar testes de regras Firestore
+        run: npx tsx firestore.rules.test.ts
+
+      - name: Executar suite de auditoria OWASP e QA
+        run: npx tsx security-audit.test.ts
+
+      - name: Compilar build unificado (AI Studio / Node)
+        run: npm run build
+
+      - name: Compilar build exclusivo Loja Pública (Cloudflare Storefront)
+        run: npm run build:store
+
+      - name: Verificar ausência de chunk AdminPage em dist-store
+        run: |
+          if find dist-store -iname '*AdminPage*' | grep -q .; then
+            echo "Erro: chunk AdminPage encontrado em dist-store!"
+            exit 1
+          fi
+          test -f dist-store/_headers
+          test -f dist-store/_redirects
+          test -f dist-store/robots.txt
+          test -f dist-store/sitemap.xml
+
+      - name: Compilar build exclusivo Painel Admin (Cloudflare Admin)
+        env:
+          VITE_API_BASE_URL: https://vass-acessorios.pages.dev
+          VITE_STOREFRONT_URL: https://vass-acessorios.pages.dev
+        run: npm run build:admin
+
+      - name: Verificar isolamento SEO e headers em dist-admin
+        run: |
+          grep -q 'noindex, nofollow' dist-admin/index.html
+          grep -q 'Disallow: /' dist-admin/robots.txt
+          test ! -e dist-admin/sitemap.xml
+          test -f dist-admin/_headers
+          test -f dist-admin/_redirects

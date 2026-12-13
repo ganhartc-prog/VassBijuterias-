@@ -1,0 +1,1872 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  Eye,
+  ImagePlus,
+  Layers,
+  Lock,
+  RefreshCw,
+  Save,
+  Share2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Type as TypeIcon,
+  Upload,
+  Wand2,
+  XCircle,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { LUXURY_EASE, tabPanelTransition } from '../../animations/motionPresets';
+import { BRAND_INFO, STUDIO_EXPORT_FORMATS, STUDIO_SCENES } from '../../config/brand';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import {
+  approveCampaignAdmin,
+  associateApprovedImageToProductAdmin,
+  fetchAiUsageLogsAdmin,
+  fetchCampaignsAdmin,
+  fetchStudioQuotaSettingsAdmin,
+  saveCampaignAdmin,
+  saveStudioQuotaSettingsAdmin,
+  upsertBrandAssetAdmin,
+} from '../../services/boutiqueService';
+import {
+  analyzeProductPhotoStudio,
+  editProductPhotoStudio,
+  fetchStudioProvidersAdmin,
+  requestMarketingCopy,
+  runProviderHealthCheckAdmin,
+} from '../../services/marketingApiService';
+import { uploadBoutiqueImage } from '../../services/storageService';
+import type {
+  AiProductAnalysis,
+  AiUsageLog,
+  CampaignFormat,
+  ImageProviderCapability,
+  MarketingCampaign,
+  Product,
+  StorageProvider,
+  StudioQuotaSettings,
+} from '../../types';
+import { buildWhatsAppContactUrl, formatFirestoreTimestamp, formatKz } from '../../utils/formatters';
+import { getExportFormatMeta, renderStudioPosterCanvas } from '../../utils/studioCanvas';
+
+interface VassCreativeStudioProps {
+  products: Product[];
+  storageProvider?: StorageProvider;
+  onReloadCatalog?: () => Promise<void>;
+}
+
+type StudioSubTab = 'estudio' | 'compositor' | 'providers';
+
+interface UploadedPhotoMeta {
+  dataUrl: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+}
+
+const ACCEPTED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+function formatBytesLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  return `${(kb / 1024).toFixed(2)} MB`;
+}
+
+function getAvailabilityBadge(cap: ImageProviderCapability): {
+  label: string;
+  toneClass: string;
+} {
+  switch (cap.availability) {
+    case 'ready':
+      return {
+        label: 'Disponível',
+        toneClass: 'text-[#1F6A3C] bg-[#ECF8F0] border-[#BCE3C8]',
+      };
+    case 'paid_locked':
+      return {
+        label: 'Pago (Bloqueado)',
+        toneClass: 'text-[#8B5A12] bg-[#FFF8EB] border-[#E5BD70]',
+      };
+    case 'missing_key':
+      return {
+        label: 'Chave não configurada',
+        toneClass: 'text-[#50382D] bg-[#FAF5EF] border-[#EBD5C1]',
+      };
+    case 'unsupported_editing':
+      return {
+        label: 'Apenas Texto (Sem edição)',
+        toneClass: 'text-[#7B3B2D] bg-[#FDF1EE] border-[#E8BEB4]',
+      };
+    default:
+      return {
+        label: 'Não Verificado',
+        toneClass: 'text-[#6E6762] bg-[#F5F2EE] border-[#DED6CE]',
+      };
+  }
+}
+
+function getPricingLabel(mode: ImageProviderCapability['pricingMode']): string {
+  switch (mode) {
+    case 'free_tier':
+      return 'Gratuito';
+    case 'free_quota_limited':
+      return 'Quota limitada';
+    case 'paid_per_use':
+      return 'Pago por uso';
+    default:
+      return 'Não verificado';
+  }
+}
+
+export function VassCreativeStudio({
+  products,
+  storageProvider = 'local_server',
+  onReloadCatalog,
+}: VassCreativeStudioProps) {
+  const { isAdmin } = useAuth();
+  const { pushToast } = useToast();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [subTab, setSubTab] = useState<StudioSubTab>('estudio');
+
+  // Upload & Foto Original
+  const [uploadedPhoto, setUploadedPhoto] = useState<UploadedPhotoMeta | null>(null);
+  const [linkedProductId, setLinkedProductId] = useState<string>(products[0]?.id ?? '');
+
+  // Cenário & Provider
+  const [selectedSceneId, setSelectedSceneId] = useState<string>(STUDIO_SCENES[0].id);
+  const [providers, setProviders] = useState<ImageProviderCapability[]>([]);
+  const [selectedProviderKey, setSelectedProviderKey] = useState<string>(
+    'gemini::gemini-3.1-flash-lite-image',
+  );
+  const [loadingProviders, setLoadingProviders] = useState(false);
+
+  // Quota & Logs
+  const [quotaSettings, setQuotaSettings] = useState<StudioQuotaSettings>({
+    monthlyLimit: 60,
+    allowPaidProviders: false,
+    maxImageUploadMb: 5,
+  });
+  const [monthlyUsed, setMonthlyUsed] = useState(0);
+  const [savingQuota, setSavingQuota] = useState(false);
+  const [usageLogs, setUsageLogs] = useState<AiUsageLog[]>([]);
+  const [healthResults, setHealthResults] = useState<
+    Record<string, { ok: boolean; message: string; durationMs: number }>
+  >({});
+  const [testingHealthKey, setTestingHealthKey] = useState<string | null>(null);
+
+  // Pipeline IA Fases A -> E
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysis, setAnalysis] = useState<AiProductAnalysis | null>(null);
+  const [artisticDirection, setArtisticDirection] = useState('');
+  const [editingImage, setEditingImage] = useState(false);
+  const [editedResultUrl, setEditedResultUrl] = useState<string | null>(null);
+  const [editResultNote, setEditResultNote] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [compareZoomMode, setCompareZoomMode] = useState<'side_by_side' | 'only_result'>(
+    'side_by_side',
+  );
+  const [approvedStudioImageUrl, setApprovedStudioImageUrl] = useState<string | null>(null);
+
+  // Compositor & Exportação
+  const [exportFormat, setExportFormat] = useState<CampaignFormat>('store_1_1');
+  const [headline, setHeadline] = useState('Elegância em cada detalhe');
+  const [caption, setCaption] = useState(
+    'Peça selecionada da boutique VASS-ACESSÓRIOS em Caála, Huambo. Encomende com entrega combinada via Multicaixa Express ou dinheiro físico.',
+  );
+  const [tone, setTone] = useState('Editorial de luxo acessível e acolhedor');
+  const [includePrice, setIncludePrice] = useState(true);
+  const [darkAccentFrame, setDarkAccentFrame] = useState(false);
+  const [generatingCopy, setGeneratingCopy] = useState(false);
+  const [savingCampaign, setSavingCampaign] = useState(false);
+  const [associatingProduct, setAssociatingProduct] = useState(false);
+  const [savedCampaigns, setSavedCampaigns] = useState<MarketingCampaign[]>([]);
+
+  const selectedScene = useMemo(
+    () => STUDIO_SCENES.find((s) => s.id === selectedSceneId) ?? STUDIO_SCENES[0],
+    [selectedSceneId],
+  );
+
+  const selectedProduct = useMemo(
+    () => products.find((p) => p.id === linkedProductId) ?? products[0] ?? null,
+    [products, linkedProductId],
+  );
+
+  const selectedProvider = useMemo(() => {
+    const [pId, ...mParts] = selectedProviderKey.split('::');
+    const mId = mParts.join('::');
+    return (
+      providers.find((p) => p.providerId === pId && p.modelId === mId) ??
+      providers.find((p) => p.availability === 'ready') ??
+      providers[0] ??
+      null
+    );
+  }, [providers, selectedProviderKey]);
+
+  const loadStudioMeta = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoadingProviders(true);
+    try {
+      const [provRes, quotaRes, logsRes, campRes] = await Promise.all([
+        fetchStudioProvidersAdmin(),
+        fetchStudioQuotaSettingsAdmin().catch(() => null),
+        fetchAiUsageLogsAdmin().catch(() => []),
+        fetchCampaignsAdmin().catch(() => []),
+      ]);
+      setProviders(provRes.providers);
+      setMonthlyUsed(provRes.monthlyUsed);
+      setQuotaSettings(quotaRes ?? provRes.quota);
+      setUsageLogs(logsRes);
+      setSavedCampaigns(campRes);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Falha ao carregar dados do estúdio.';
+      pushToast({ type: 'error', title: 'Erro no Estúdio', description: msg });
+    } finally {
+      setLoadingProviders(false);
+    }
+  }, [isAdmin, pushToast]);
+
+  useEffect(() => {
+    void loadStudioMeta();
+  }, [loadStudioMeta]);
+
+  useEffect(() => {
+    if (!linkedProductId && products[0]) {
+      setLinkedProductId(products[0].id);
+    }
+  }, [products, linkedProductId]);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!ACCEPTED_MIME_TYPES.has(file.type.toLowerCase())) {
+      pushToast({
+        type: 'error',
+        title: 'Formato não suportado',
+        description: 'Carregue apenas fotografias JPG, JPEG, PNG ou WebP.',
+      });
+      e.target.value = '';
+      return;
+    }
+
+    const maxBytes = quotaSettings.maxImageUploadMb * 1024 * 1024;
+    if (file.size > maxBytes) {
+      pushToast({
+        type: 'error',
+        title: 'Fotografia demasiado grande',
+        description: `O limite atual é ${quotaSettings.maxImageUploadMb} MB. Reduza ou selecione outra foto.`,
+      });
+      e.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        setUploadedPhoto({
+          dataUrl,
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+        });
+        setAnalysis(null);
+        setEditedResultUrl(null);
+        setEditError(null);
+        setEditResultNote(null);
+        setArtisticDirection('');
+      };
+      img.onerror = () => {
+        pushToast({
+          type: 'error',
+          title: 'Imagem corrompida',
+          description: 'Não foi possível ler as dimensões da fotografia selecionada.',
+        });
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleLoadProductPhoto = async () => {
+    if (!selectedProduct?.imageUrl) return;
+    try {
+      const res = await fetch(selectedProduct.imageUrl);
+      const blob = await res.blob();
+      const mime = blob.type && ACCEPTED_MIME_TYPES.has(blob.type) ? blob.type : 'image/jpeg';
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        const img = new Image();
+        img.onload = () => {
+          setUploadedPhoto({
+            dataUrl,
+            fileName: `${selectedProduct.id}.jpg`,
+            mimeType: mime,
+            sizeBytes: blob.size,
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+          });
+          setAnalysis(null);
+          setEditedResultUrl(null);
+          setEditError(null);
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(blob);
+    } catch {
+      pushToast({
+        type: 'error',
+        title: 'Não foi possível carregar a foto do catálogo',
+        description: 'Carregue a fotografia diretamente do seu dispositivo.',
+      });
+    }
+  };
+
+  const handleRemoveUploadedPhoto = () => {
+    setUploadedPhoto(null);
+    setAnalysis(null);
+    setEditedResultUrl(null);
+    setEditError(null);
+    setEditResultNote(null);
+    setArtisticDirection('');
+  };
+
+  const handleRunAnalysis = async () => {
+    if (!uploadedPhoto) {
+      pushToast({ type: 'error', title: 'Carregue primeiro a fotografia da peça.' });
+      return;
+    }
+    setAnalyzing(true);
+    setEditError(null);
+    try {
+      const res = await analyzeProductPhotoStudio({
+        imageDataUrl: uploadedPhoto.dataUrl,
+        sceneName: selectedScene.name,
+        sceneHint: selectedScene.promptHint,
+        productNameHint: selectedProduct?.name,
+      });
+      setAnalysis(res.analysis);
+      setArtisticDirection(res.analysis.artisticDirection);
+      pushToast({
+        type: 'success',
+        title: 'Fases A e B concluídas',
+        description: `Peça identificada: ${res.analysis.jewelryType}`,
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro na análise visual.';
+      pushToast({ type: 'error', title: 'Falha na Fase A/B', description: msg });
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleRunEdit = async () => {
+    if (!uploadedPhoto) {
+      pushToast({ type: 'error', title: 'Carregue a fotografia original antes de editar.' });
+      return;
+    }
+    if (!selectedProvider) {
+      pushToast({ type: 'error', title: 'Selecione um provider de imagem.' });
+      return;
+    }
+
+    setEditingImage(true);
+    setEditError(null);
+    setEditResultNote(null);
+
+    try {
+      const ratioMap = getExportFormatMeta(exportFormat).ratioLabel;
+      const safeRatio =
+        ratioMap === '4:5' || ratioMap === '9:16'
+          ? ratioMap
+          : ratioMap === '1.91:1'
+            ? '16:9'
+            : '1:1';
+
+      const result = await editProductPhotoStudio({
+        providerId: selectedProvider.providerId,
+        modelId: selectedProvider.modelId,
+        imageDataUrl: uploadedPhoto.dataUrl,
+        sceneName: selectedScene.name,
+        sceneHint: selectedScene.promptHint,
+        artisticDirection:
+          artisticDirection.trim() ||
+          `Integrar cuidadosamente a peça no cenário ${selectedScene.name} mantendo sombras suaves e fidelidade absoluta.`,
+        analysis,
+        aspectRatio: safeRatio,
+      });
+
+      setEditedResultUrl(result.dataUrl);
+      setEditResultNote(result.note);
+      pushToast({
+        type: 'success',
+        title: 'Fase C concluída — Valide na Fase D',
+        description: 'Compare o original e o resultado lado a lado antes de aprovar.',
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Falha na edição com IA.';
+      setEditError(msg);
+      pushToast({
+        type: 'error',
+        title: 'Edição interrompida',
+        description: msg,
+      });
+      void loadStudioMeta();
+    } finally {
+      setEditingImage(false);
+    }
+  };
+
+  const handleApproveResult = () => {
+    if (!editedResultUrl) return;
+    setApprovedStudioImageUrl(editedResultUrl);
+    setDarkAccentFrame(selectedSceneId === 'royal_black');
+    setSubTab('compositor');
+    pushToast({
+      type: 'success',
+      title: 'Resultado aprovado na Fase E',
+      description: 'Imagem aplicada ao Compositor de Campanhas e pronta para exportação.',
+    });
+  };
+
+  const handleDiscardResult = () => {
+    setEditedResultUrl(null);
+    setEditResultNote(null);
+    setEditError(null);
+    pushToast({ type: 'info', title: 'Resultado descartado' });
+  };
+
+  const activePosterVisualUrl = useMemo(() => {
+    if (approvedStudioImageUrl) return approvedStudioImageUrl;
+    if (!selectedScene.isProceduralCanvas && selectedScene.imageUrl) {
+      return uploadedPhoto?.dataUrl ?? selectedScene.imageUrl;
+    }
+    return uploadedPhoto?.dataUrl ?? selectedProduct?.imageUrl ?? null;
+  }, [approvedStudioImageUrl, selectedScene, uploadedPhoto, selectedProduct]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || subTab !== 'compositor') return;
+    void renderStudioPosterCanvas(canvas, {
+      format: exportFormat,
+      headline,
+      product: selectedProduct,
+      visualSourceUrl: activePosterVisualUrl,
+      proceduralScene: selectedScene.isProceduralCanvas ? selectedScene : null,
+      includePrice,
+      darkAccentFrame,
+    });
+  }, [
+    subTab,
+    exportFormat,
+    headline,
+    selectedProduct,
+    activePosterVisualUrl,
+    selectedScene,
+    includePrice,
+    darkAccentFrame,
+  ]);
+
+  const handleGenerateCopy = async () => {
+    if (!selectedProduct) return;
+    setGeneratingCopy(true);
+    try {
+      const res = await requestMarketingCopy({
+        productName: selectedProduct.name,
+        categoryName: selectedProduct.categoryName,
+        priceAoaFormatted: formatKz(selectedProduct.priceAoa),
+        tone,
+      });
+      setHeadline(res.headline);
+      setCaption(res.caption);
+      pushToast({ type: 'success', title: 'Texto editorial gerado com Gemini' });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao gerar texto.';
+      pushToast({ type: 'error', title: 'Falha ao gerar texto', description: msg });
+    } finally {
+      setGeneratingCopy(false);
+    }
+  };
+
+  const handleDownloadPoster = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const link = document.createElement('a');
+    link.download = `vass-creative-${selectedProduct?.id || 'peca'}-${exportFormat}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+    pushToast({ type: 'success', title: 'Arte comercial descarregada em PNG' });
+  };
+
+  const handleSaveCampaign = async (approveImmediately = false) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !selectedProduct) return;
+    setSavingCampaign(true);
+    try {
+      const pngDataUrl = canvas.toDataURL('image/png');
+      const uploadedUrl = await uploadBoutiqueImage({
+        dataUrl: pngDataUrl,
+        provider: storageProvider,
+        prefix: 'studio',
+      });
+      await saveCampaignAdmin({
+        title: `${selectedProduct.name} · ${getExportFormatMeta(exportFormat).label}`,
+        productId: selectedProduct.id,
+        productName: selectedProduct.name,
+        format: exportFormat,
+        headline,
+        caption,
+        imageUrl: uploadedUrl,
+        status: approveImmediately ? 'approved' : 'draft',
+        publishedToProduct: false,
+      });
+      await upsertBrandAssetAdmin({
+        title: `Campanha — ${selectedProduct.name} (${getExportFormatMeta(exportFormat).label})`,
+        kind: 'campaign',
+        imageUrl: uploadedUrl,
+        status: approveImmediately ? 'approved' : 'draft',
+        publishedToStore: false,
+        linkedProductId: selectedProduct.id,
+        notes: headline,
+      });
+      pushToast({
+        type: 'success',
+        title: approveImmediately
+          ? 'Material aprovado e guardado na Biblioteca'
+          : 'Material guardado como rascunho privado',
+        description: approveImmediately
+          ? 'Disponível na Biblioteca de Assets como material aprovado.'
+          : 'Permanece privado até aprovação explícita.',
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao guardar campanha.';
+      pushToast({ type: 'error', title: 'Falha ao guardar', description: msg });
+    } finally {
+      setSavingCampaign(false);
+    }
+  };
+
+  const handleAssociateApprovedToProduct = async (imageSourceUrl: string, setAsPrimary = true) => {
+    if (!selectedProduct) {
+      pushToast({ type: 'error', title: 'Selecione um produto do catálogo primeiro.' });
+      return;
+    }
+    setAssociatingProduct(true);
+    try {
+      let persistedUrl = imageSourceUrl;
+      if (imageSourceUrl.startsWith('data:image/')) {
+        persistedUrl = await uploadBoutiqueImage({
+          dataUrl: imageSourceUrl,
+          provider: storageProvider,
+          prefix: 'produto-studio',
+        });
+      }
+      await associateApprovedImageToProductAdmin({
+        productId: selectedProduct.id,
+        imageUrl: persistedUrl,
+        title: `Foto aprovada do Estúdio — ${selectedProduct.name}`,
+        setAsPrimary,
+      });
+      await onReloadCatalog?.();
+      pushToast({
+        type: 'success',
+        title: `Imagem associada a "${selectedProduct.name}"`,
+        description: 'O catálogo oficial da loja já utiliza esta fotografia aprovada.',
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao associar imagem.';
+      pushToast({ type: 'error', title: 'Falha ao associar ao produto', description: msg });
+    } finally {
+      setAssociatingProduct(false);
+    }
+  };
+
+  const handleTestHealth = async (cap: ImageProviderCapability) => {
+    const key = `${cap.providerId}::${cap.modelId}`;
+    setTestingHealthKey(key);
+    try {
+      const res = await runProviderHealthCheckAdmin({
+        providerId: cap.providerId,
+        modelId: cap.modelId,
+      });
+      setHealthResults((prev) => ({
+        ...prev,
+        [key]: { ok: res.ok, message: res.message, durationMs: res.durationMs },
+      }));
+      pushToast({
+        type: res.ok ? 'success' : 'info',
+        title: `${cap.providerLabel}: ${res.ok ? 'Ligação confirmada' : 'Aviso de ligação'}`,
+        description: res.message,
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao testar ligação.';
+      pushToast({ type: 'error', title: 'Erro no teste', description: msg });
+    } finally {
+      setTestingHealthKey(null);
+    }
+  };
+
+  const handleSaveQuotaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingQuota(true);
+    try {
+      await saveStudioQuotaSettingsAdmin({
+        monthlyLimit: quotaSettings.monthlyLimit,
+        allowPaidProviders: quotaSettings.allowPaidProviders,
+        maxImageUploadMb: quotaSettings.maxImageUploadMb,
+      });
+      pushToast({
+        type: 'success',
+        title: 'Controlo de custos atualizado',
+        description: quotaSettings.allowPaidProviders
+          ? 'Atenção: providers pagos autorizados manualmente.'
+          : 'Modo económico ativo: chamadas pagas bloqueadas.',
+      });
+      void loadStudioMeta();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao gravar definições.';
+      pushToast({ type: 'error', title: 'Erro ao gravar', description: msg });
+    } finally {
+      setSavingQuota(false);
+    }
+  };
+
+  const usagePercent = Math.min(
+    100,
+    Math.round((monthlyUsed / Math.max(1, quotaSettings.monthlyLimit)) * 100),
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Cabeçalho Editorial do Estúdio */}
+      <section className="bg-[#11100F] text-white rounded-2xl p-6 sm:p-8 border border-[#C49343]/30 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="space-y-2 max-w-2xl">
+          <p className="text-[11px] uppercase tracking-[0.24em] text-[#E5BD70] font-semibold">
+            Estúdio Fotográfico &amp; Marketing · {BRAND_INFO.name}
+          </p>
+          <h2 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
+            VASS CREATIVE STUDIO
+          </h2>
+          <p className="text-sm text-[#EBD5C1]">
+            Transforma cada peça numa experiência visual. Fotografia comercial com preservação
+            integral da bijuteria, tipografia editorial real e controlo estrito de custos.
+          </p>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+          <div className="px-4 py-3 rounded-xl bg-white/5 border border-white/10 min-w-[200px]">
+            <div className="flex items-center justify-between text-[11px] text-[#EBD5C1] mb-1.5">
+              <span>Consumo mensal IA</span>
+              <span className="font-semibold text-white tabular-nums">
+                {monthlyUsed} / {quotaSettings.monthlyLimit}
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+              <div
+                className="h-full w-full bg-[#C49343] origin-left transition-transform duration-300"
+                style={{ transform: `scaleX(${Math.max(0.02, usagePercent / 100)})` }}
+              />
+            </div>
+            <p className="text-[10px] text-[#EBD5C1]/80 mt-1.5">
+              {quotaSettings.allowPaidProviders
+                ? 'Providers pagos autorizados manualmente'
+                : 'Modo económico ativo (pagos bloqueados)'}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Navegação interna do Estúdio com indicador animado */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#EBD5C1] pb-3">
+        {(
+          [
+            {
+              id: 'estudio',
+              label: 'Estúdio Fotográfico (Fases A–E)',
+              icon: Wand2,
+            },
+            {
+              id: 'compositor',
+              label: 'Compositor & Exportação',
+              icon: Layers,
+            },
+            {
+              id: 'providers',
+              label: 'Providers, Capacidades & Custos',
+              icon: SlidersHorizontal,
+            },
+          ] as Array<{
+            id: StudioSubTab;
+            label: string;
+            icon: React.ComponentType<{ className?: string }>;
+          }>
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`relative inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                active
+                  ? 'text-white'
+                  : 'bg-white border border-[#EBD5C1] text-[#50382D] hover:bg-[#FAF5EF]'
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId="studio-subtab-pill"
+                  transition={{ duration: 0.22, ease: LUXURY_EASE }}
+                  className="absolute inset-0 rounded-xl bg-[#11100F]"
+                />
+              )}
+              <Icon className="relative z-10 w-4 h-4 text-[#E5BD70]" />
+              <span className="relative z-10">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SUB-ABA 1: ESTÚDIO FOTOGRÁFICO DE 3 ÁREAS (FASES A–E) */}
+      <AnimatePresence mode="wait">
+        {subTab === 'estudio' && (
+          <motion.div
+            key="studio-tab-estudio"
+            variants={tabPanelTransition}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="space-y-6"
+          >
+          {/* Seleção de Cenários Reutilizáveis */}
+          <section className="bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                  Cenários Reutilizáveis da Boutique (8 Cenários)
+                </h3>
+                <p className="text-xs text-[#50382D]">
+                  Superfícies sem bijuterias pré-geradas, prontas para receber a peça original da
+                  fotografia enviada.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-[#C49343] whitespace-nowrap">
+                Ativo: {selectedScene.name}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">
+              {STUDIO_SCENES.map((scene) => {
+                const isSelected = scene.id === selectedSceneId;
+                return (
+                  <button
+                    key={scene.id}
+                    type="button"
+                    onClick={() => setSelectedSceneId(scene.id)}
+                    className={`group text-left rounded-xl overflow-hidden border transition-all ${
+                      isSelected
+                        ? 'border-[#C49343] ring-2 ring-[#C49343]/30 bg-[#FAF5EF]'
+                        : 'border-[#EBD5C1] bg-white hover:border-[#C49343]/60'
+                    }`}
+                  >
+                    <div className="aspect-[4/3] w-full overflow-hidden relative">
+                      {scene.imageUrl ? (
+                        <img
+                          src={scene.imageUrl}
+                          alt={scene.name}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div
+                          className="w-full h-full"
+                          style={{
+                            background: `linear-gradient(135deg, ${scene.backdropPalette[0]}, ${scene.backdropPalette[1]}, ${scene.backdropPalette[2]})`,
+                          }}
+                        />
+                      )}
+                      {isSelected && (
+                        <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-[#11100F] text-[#E5BD70] flex items-center justify-center">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2">
+                      <p className="text-[11px] font-semibold text-[#11100F] truncate">
+                        {scene.name}
+                      </p>
+                      <p className="text-[10px] text-[#50382D] line-clamp-2 leading-tight mt-0.5">
+                        {scene.subtitle}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3 ÁREAS PRINCIPAIS DO ESTÚDIO */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            {/* ÁREA 1 — FOTOGRAFIA ORIGINAL */}
+            <section className="xl:col-span-4 bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-[#FAF5EF] pb-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] font-semibold text-[#C49343]">
+                    Área 1
+                  </p>
+                  <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                    Fotografia Original
+                  </h3>
+                </div>
+                <Upload className="w-4 h-4 text-[#C49343]" />
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/jpg,image/png,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+
+              {!uploadedPhoto ? (
+                <div className="border-2 border-dashed border-[#EBD5C1] rounded-xl p-6 text-center space-y-3 bg-[#FAF5EF]/60">
+                  <div className="w-11 h-11 rounded-full bg-white border border-[#EBD5C1] mx-auto flex items-center justify-center">
+                    <ImagePlus className="w-5 h-5 text-[#C49343]" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-[#11100F]">
+                      Carregue uma foto real da bijuteria
+                    </p>
+                    <p className="text-[11px] text-[#50382D]">
+                      Aceita fotos de telemóvel em JPG, JPEG, PNG ou WebP até{' '}
+                      {quotaSettings.maxImageUploadMb} MB.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors"
+                  >
+                    Selecionar Fotografia do Dispositivo
+                  </button>
+                </div>
+              ) : (
+                <motion.div
+                  key={uploadedPhoto.fileName + uploadedPhoto.sizeBytes}
+                  initial={{ opacity: 0, scale: 0.985 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.32, ease: LUXURY_EASE }}
+                  className="space-y-3"
+                >
+                  <div className="aspect-square w-full rounded-xl overflow-hidden border border-[#EBD5C1] bg-[#FAF5EF]">
+                    <img
+                      src={uploadedPhoto.dataUrl}
+                      alt={uploadedPhoto.fileName}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 p-3 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] text-[11px]">
+                    <div className="col-span-2 truncate">
+                      <span className="text-[#50382D]">Ficheiro: </span>
+                      <span className="font-semibold text-[#11100F]">
+                        {uploadedPhoto.fileName}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#50382D]">Dimensões: </span>
+                      <span className="font-semibold text-[#11100F] tabular-nums">
+                        {uploadedPhoto.width} × {uploadedPhoto.height} px
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#50382D]">Tamanho: </span>
+                      <span className="font-semibold text-[#11100F] tabular-nums">
+                        {formatBytesLabel(uploadedPhoto.sizeBytes)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="py-2 px-3 rounded-lg border border-[#EBD5C1] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 text-[#C49343]" />
+                      <span>Substituir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRemoveUploadedPhoto}
+                      className="py-2 px-3 rounded-lg border border-[#E8BEB4] text-xs font-semibold text-[#7B3B2D] hover:bg-[#FDF1EE] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remover</span>
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Associar Produto do Catálogo */}
+              <div className="pt-3 border-t border-[#FAF5EF] space-y-2">
+                <label className="block text-[11px] font-semibold text-[#50382D]">
+                  Produto do Catálogo Associado (para preço real em Kz)
+                </label>
+                <select
+                  value={selectedProduct?.id ?? ''}
+                  onChange={(e) => setLinkedProductId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
+                >
+                  {products.map((prod) => (
+                    <option key={prod.id} value={prod.id}>
+                      {prod.name} ({formatKz(prod.priceAoa)})
+                    </option>
+                  ))}
+                </select>
+                {selectedProduct && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLoadProductPhoto()}
+                    className="w-full py-2 px-3 rounded-lg border border-[#EBD5C1] text-[11px] font-medium text-[#50382D] hover:bg-[#FAF5EF] transition-colors"
+                  >
+                    Carregar fotografia atual desta peça no catálogo
+                  </button>
+                )}
+              </div>
+            </section>
+
+            {/* ÁREA 2 — EDIÇÃO E PERSONALIZAÇÃO (FASES A, B, C) */}
+            <section className="xl:col-span-4 bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-[#FAF5EF] pb-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] font-semibold text-[#C49343]">
+                    Área 2
+                  </p>
+                  <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                    Edição &amp; Direção Artística IA
+                  </h3>
+                </div>
+                <Sparkles className="w-4 h-4 text-[#C49343]" />
+              </div>
+
+              {/* FASE A: Análise Gemini Vision */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#11100F]">
+                    Fase A &amp; B — Análise da Peça e Direção
+                  </span>
+                  <span className="text-[11px] text-[#50382D]">Gemini Vision</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!uploadedPhoto || analyzing}
+                  onClick={() => void handleRunAnalysis()}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                >
+                  <Eye className="w-4 h-4 text-[#E5BD70]" />
+                  <span>
+                    {analyzing
+                      ? 'A analisar peça original...'
+                      : analysis
+                        ? 'Reanalisar Fotografia (Fase A/B)'
+                        : 'Analisar Peça com Gemini (Fase A/B)'}
+                  </span>
+                </button>
+              </div>
+
+              {analyzing && (
+                <div className="p-3 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-medium text-[#11100F]">
+                    <span>A analisar bijuteria com Gemini Vision...</span>
+                    <span className="text-[#C49343] font-semibold">Fase A/B</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[#EBD5C1]/60 overflow-hidden">
+                    <div className="h-full w-2/5 rounded-full bg-[#C49343] vass-indeterminate-sweep" />
+                  </div>
+                </div>
+              )}
+
+              {analysis && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.3, ease: LUXURY_EASE }}
+                  className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-2 text-xs"
+                >
+                  <p className="font-semibold text-[#11100F]">
+                    {analysis.jewelryType}
+                  </p>
+                  <div className="grid grid-cols-1 gap-1 text-[11px] text-[#50382D]">
+                    <p>
+                      <strong className="text-[#11100F]">Cores:</strong>{' '}
+                      {analysis.colors.join(', ')}
+                    </p>
+                    <p>
+                      <strong className="text-[#11100F]">Formato:</strong> {analysis.shape}
+                    </p>
+                    <p>
+                      <strong className="text-[#11100F]">Materiais:</strong>{' '}
+                      {analysis.apparentMaterials.join(', ')}
+                    </p>
+                    <p>
+                      <strong className="text-[#11100F]">Detalhes:</strong>{' '}
+                      {analysis.decorativeElements.join(', ')}
+                    </p>
+                  </div>
+                  <div className="pt-2 border-t border-[#EBD5C1]">
+                    <p className="text-[10px] uppercase tracking-[0.15em] font-semibold text-[#C49343] mb-1">
+                      Itens a Preservar Obrigatoriamente
+                    </p>
+                    <ul className="space-y-1 text-[11px] text-[#11100F]">
+                      {analysis.preservationChecklist.map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#1F6A3C] shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Fase B: Instruções editáveis + Regra Absoluta */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#11100F]">
+                  Instrução de Direção Artística (Fase B)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={600}
+                  value={artisticDirection}
+                  onChange={(e) => setArtisticDirection(e.target.value)}
+                  placeholder={`Ex.: Enquadramento macro no cenário ${selectedScene.name}, sombra de contacto suave à direita, mantendo todo o brilho dourado original...`}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
+                />
+                <div className="flex items-start gap-1.5 text-[11px] text-[#50382D] bg-[#FAF5EF] p-2.5 rounded-lg border border-[#EBD5C1]">
+                  <Lock className="w-3.5 h-3.5 text-[#C49343] shrink-0 mt-0.5" />
+                  <span>
+                    Proteção automática ativa: o prompt interno proíbe redesenhar, alterar pedras,
+                    mudar cores ou adicionar texto à bijuteria.
+                  </span>
+                </div>
+              </div>
+
+              {/* Seletor de Provider e Modelo para Fase C */}
+              <div className="space-y-2 pt-2 border-t border-[#FAF5EF]">
+                <label className="block text-xs font-semibold text-[#11100F]">
+                  Provider &amp; Modelo de Edição (Fase C)
+                </label>
+                <select
+                  value={selectedProviderKey}
+                  onChange={(e) => setSelectedProviderKey(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
+                >
+                  {providers.map((cap) => {
+                    const key = `${cap.providerId}::${cap.modelId}`;
+                    const statusLabel = getAvailabilityBadge(cap).label;
+                    return (
+                      <option key={key} value={key}>
+                        {cap.providerLabel} — {cap.modelLabel} [{statusLabel}]
+                      </option>
+                    );
+                  })}
+                </select>
+
+                {selectedProvider && (
+                  <div className="p-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#11100F]">
+                        {selectedProvider.modelLabel}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${getAvailabilityBadge(selectedProvider).toneClass}`}
+                      >
+                        {getAvailabilityBadge(selectedProvider).label}
+                      </span>
+                    </div>
+                    <p className="text-[#50382D]">{selectedProvider.verifiedStatusNote}</p>
+                    <p className="text-[#50382D]">
+                      <strong>Custo:</strong> {selectedProvider.pricingNote}
+                    </p>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={
+                    !uploadedPhoto ||
+                    editingImage ||
+                    !selectedProvider ||
+                    selectedProvider.availability !== 'ready'
+                  }
+                  onClick={() => void handleRunEdit()}
+                  className="w-full py-3 px-4 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                >
+                  <Wand2 className="w-4 h-4" />
+                  <span>
+                    {editingImage
+                      ? 'A editar cenário preservando a peça...'
+                      : 'Aplicar Cenário com IA (Fase C)'}
+                  </span>
+                </button>
+              </div>
+            </section>
+
+            {/* ÁREA 3 — PRÉ-VISUALIZAÇÃO, VALIDAÇÃO (FASE D) E APROVAÇÃO (FASE E) */}
+            <section className="xl:col-span-4 bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between border-b border-[#FAF5EF] pb-3">
+                <div>
+                  <p className="text-[10px] uppercase tracking-[0.2em] font-semibold text-[#C49343]">
+                    Área 3
+                  </p>
+                  <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                    Validação &amp; Aprovação (D–E)
+                  </h3>
+                </div>
+                <ShieldCheck className="w-4 h-4 text-[#C49343]" />
+              </div>
+
+              {editError && (
+                <div className="p-3.5 rounded-xl bg-[#FDF1EE] border border-[#E8BEB4] text-xs text-[#7B3B2D] space-y-1">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>A operação não foi executada</span>
+                  </div>
+                  <p>{editError}</p>
+                </div>
+              )}
+
+              {editingImage ? (
+                <div className="p-5 rounded-xl bg-[#FAF5EF] border border-[#C49343]/50 space-y-4">
+                  <div className="aspect-square w-full rounded-xl bg-[#EBD5C1]/35 vass-shimmer border border-[#EBD5C1]" />
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-[#11100F]">
+                      <span>Fase C — A processar edição editorial...</span>
+                      <span className="text-[#C49343]">Em curso</span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#EBD5C1]/60 overflow-hidden">
+                      <div className="h-full w-2/5 rounded-full bg-[#C49343] vass-indeterminate-sweep" />
+                    </div>
+                    <p className="text-[11px] text-[#50382D]">
+                      A integrar a bijuteria original no cenário selecionado preservando formato,
+                      cores e detalhes.
+                    </p>
+                  </div>
+                </div>
+              ) : !editedResultUrl ? (
+                <div className="p-6 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] text-center space-y-2.5">
+                  <p className="text-xs font-semibold text-[#11100F]">
+                    Aguardando edição na Fase C
+                  </p>
+                  <p className="text-[11px] text-[#50382D]">
+                    Quando o modelo concluir a edição, poderá comparar a fotografia original e o
+                    resultado lado a lado antes de aprovar.
+                  </p>
+                </div>
+              ) : (
+                <motion.div
+                  key={editedResultUrl}
+                  initial={{ opacity: 0, scale: 0.985 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.36, ease: LUXURY_EASE }}
+                  className="space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#11100F]">
+                      Fase D — Inspeção Lado a Lado
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompareZoomMode((prev) =>
+                          prev === 'side_by_side' ? 'only_result' : 'side_by_side',
+                        )
+                      }
+                      className="text-[11px] font-semibold text-[#C49343] hover:text-[#50382D] transition-colors"
+                    >
+                      {compareZoomMode === 'side_by_side' ? 'Ampliar Resultado' : 'Ver Lado a Lado'}
+                    </button>
+                  </div>
+
+                  <AnimatePresence mode="wait">
+                    {compareZoomMode === 'side_by_side' ? (
+                      <motion.div
+                        key="compare-side-by-side"
+                        variants={tabPanelTransition}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        className="grid grid-cols-2 gap-2.5"
+                      >
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#50382D]">
+                            Original
+                          </p>
+                          <div className="aspect-square rounded-xl overflow-hidden border border-[#EBD5C1] bg-[#FAF5EF]">
+                            {uploadedPhoto && (
+                              <img
+                                src={uploadedPhoto.dataUrl}
+                                alt="Peça original"
+                                className="w-full h-full object-contain"
+                              />
+                            )}
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-[#C49343]">
+                            Resultado IA
+                          </p>
+                          <div className="aspect-square rounded-xl overflow-hidden border-2 border-[#C49343] bg-[#FAF5EF]">
+                            <img
+                              src={editedResultUrl}
+                              alt="Resultado comercial"
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                        </div>
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key="compare-only-result"
+                        variants={tabPanelTransition}
+                        initial="hidden"
+                        animate="visible"
+                        exit="exit"
+                        className="aspect-square rounded-xl overflow-hidden border-2 border-[#C49343] bg-[#FAF5EF]"
+                      >
+                        <img
+                          src={editedResultUrl}
+                          alt="Resultado ampliado"
+                          className="w-full h-full object-contain"
+                        />
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+
+                  {editResultNote && (
+                    <p className="text-[11px] text-[#50382D] bg-[#FAF5EF] p-2.5 rounded-lg border border-[#EBD5C1]">
+                      {editResultNote}
+                    </p>
+                  )}
+
+                  {/* Fase E — Decisão explícita da proprietária */}
+                  <div className="space-y-2 pt-2 border-t border-[#FAF5EF]">
+                    <p className="text-[11px] font-semibold text-[#11100F]">
+                      Fase E — Decisão da Proprietária:
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleApproveResult}
+                      className="w-full py-2.5 px-4 rounded-lg bg-[#1F6A3C] text-white text-xs font-semibold hover:bg-[#17512E] transition-colors inline-flex items-center justify-center gap-2"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Aprovar e Levar para Exportação</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={associatingProduct || !selectedProduct || !editedResultUrl}
+                      onClick={() =>
+                        editedResultUrl && void handleAssociateApprovedToProduct(editedResultUrl, true)
+                      }
+                      className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                    >
+                      <Save className="w-4 h-4 text-[#E5BD70]" />
+                      <span>
+                        {associatingProduct
+                          ? 'A aplicar ao produto...'
+                          : `Aprovar e Associar a "${selectedProduct?.name || 'Produto'}"`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDiscardResult}
+                      className="w-full py-2 px-4 rounded-lg border border-[#E8BEB4] text-[#7B3B2D] text-xs font-semibold hover:bg-[#FDF1EE] transition-colors inline-flex items-center justify-center gap-2"
+                    >
+                      <XCircle className="w-4 h-4" />
+                      <span>Descartar Resultado</span>
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+
+              {approvedStudioImageUrl && (
+                <div className="p-3 rounded-xl bg-[#ECF8F0] border border-[#BCE3C8] text-xs text-[#1F6A3C] flex items-center justify-between gap-2">
+                  <span className="font-medium">Última arte aprovada pronta no compositor.</span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('compositor')}
+                    className="font-semibold underline whitespace-nowrap"
+                  >
+                    Abrir
+                  </button>
+                </div>
+              )}
+            </section>
+          </div>
+          </motion.div>
+        )}
+
+        {/* SUB-ABA 2: COMPOSITOR EDITORIAL COM TIPOGRAFIA REAL & EXPORTAÇÃO */}
+        {subTab === 'compositor' && (
+          <motion.div
+            key="studio-tab-compositor"
+            variants={tabPanelTransition}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="space-y-8"
+          >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Controlos do Compositor */}
+            <div className="lg:col-span-4 bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-4">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                  Personalização &amp; Formato
+                </h3>
+                <p className="text-xs text-[#50382D]">
+                  A marca VASS-ACESSÓRIOS e o preço em Kz são aplicados com tipografia nítida do
+                  sistema, nunca desenhados por IA.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Peça do Catálogo (Preço Real em Kz)
+                </label>
+                <select
+                  value={selectedProduct?.id ?? ''}
+                  onChange={(e) => setLinkedProductId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
+                >
+                  {products.map((prod) => (
+                    <option key={prod.id} value={prod.id}>
+                      {prod.name} — {formatKz(prod.priceAoa)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Formato de Exportação
+                </label>
+                <select
+                  value={exportFormat}
+                  onChange={(e) => setExportFormat(e.target.value as CampaignFormat)}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
+                >
+                  {STUDIO_EXPORT_FORMATS.map((fmt) => (
+                    <option key={fmt.id} value={fmt.id}>
+                      {fmt.label} ({fmt.width}×{fmt.height})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {approvedStudioImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setApprovedStudioImageUrl(null)}
+                    className="px-3 py-1.5 rounded-lg border border-[#EBD5C1] text-[11px] font-medium text-[#50382D] hover:bg-[#FAF5EF]"
+                  >
+                    Usar foto original / cenário
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Tom do Texto (Gemini)
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={tone}
+                  onChange={(e) => setTone(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={generatingCopy || !selectedProduct}
+                onClick={() => void handleGenerateCopy()}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
+              >
+                <TypeIcon className="w-4 h-4 text-[#E5BD70]" />
+                <span>{generatingCopy ? 'A escrever com Gemini...' : 'Gerar Título & Legenda'}</span>
+              </button>
+
+              <div className="space-y-2 pt-2 border-t border-[#FAF5EF]">
+                <label className="flex items-center gap-2 text-xs text-[#11100F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includePrice}
+                    onChange={(e) => setIncludePrice(e.target.checked)}
+                    className="accent-[#C49343]"
+                  />
+                  <span>Mostrar preço real em Kz no cartaz</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-[#11100F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={darkAccentFrame}
+                    onChange={(e) => setDarkAccentFrame(e.target.checked)}
+                    className="accent-[#C49343]"
+                  />
+                  <span>Moldura editorial escura (Royal Black)</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Pré-visualização ao Vivo */}
+            <div className="lg:col-span-4 flex flex-col items-center space-y-3">
+              <div className="w-full bg-white border border-[#EBD5C1] rounded-2xl p-4 flex items-center justify-center min-h-[380px]">
+                <canvas
+                  ref={canvasRef}
+                  className="max-w-full max-h-[520px] h-auto rounded-lg shadow-sm"
+                />
+              </div>
+              <p className="text-[11px] text-[#50382D] tabular-nums">
+                {getExportFormatMeta(exportFormat).width} × {getExportFormatMeta(exportFormat).height} px ·
+                Uso promocional exclusivo
+              </p>
+            </div>
+
+            {/* Textos & Exportação */}
+            <div className="lg:col-span-4 bg-white border border-[#EBD5C1] rounded-2xl p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Título no Cartaz
+                </label>
+                <input
+                  type="text"
+                  maxLength={140}
+                  value={headline}
+                  onChange={(e) => setHeadline(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Legenda para Instagram / Facebook / WhatsApp
+                </label>
+                <textarea
+                  rows={5}
+                  maxLength={600}
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
+                />
+              </div>
+
+              <div className="space-y-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadPoster}
+                  className="w-full py-3 px-4 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors inline-flex items-center justify-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Descarregar PNG Final</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(`${headline}\n\n${caption}`);
+                      pushToast({ type: 'success', title: 'Legenda copiada para a área de transferência' });
+                    }}
+                    className="py-2.5 px-3 rounded-lg border border-[#EBD5C1] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar Legenda</span>
+                  </button>
+
+                  <a
+                    href={buildWhatsAppContactUrl(`${headline}\n\n${caption}`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-2.5 px-3 rounded-lg border border-[#EBD5C1] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>WhatsApp</span>
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    disabled={savingCampaign || !selectedProduct}
+                    onClick={() => void handleSaveCampaign(false)}
+                    className="w-full py-2.5 px-4 rounded-lg border border-[#11100F] text-[#11100F] text-xs font-semibold hover:bg-[#FAF5EF] transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>
+                      {savingCampaign ? 'A gravar...' : 'Guardar como Rascunho Privado'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingCampaign || !selectedProduct}
+                    onClick={() => void handleSaveCampaign(true)}
+                    className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-60 inline-flex items-center justify-center gap-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-[#E5BD70]" />
+                    <span>
+                      {savingCampaign ? 'A aprovar...' : 'Aprovar Material na Biblioteca'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {savedCampaigns.length > 0 && (
+            <section className="space-y-4 pt-4 border-t border-[#EBD5C1]">
+              <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                Arquivo Editorial de Campanhas ({savedCampaigns.length})
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {savedCampaigns.map((camp) => (
+                  <div
+                    key={camp.id}
+                    className="bg-white border border-[#EBD5C1] rounded-xl overflow-hidden flex flex-col justify-between"
+                  >
+                    <div>
+                      <img
+                        src={camp.imageUrl}
+                        alt={camp.title}
+                        className="w-full aspect-square object-cover"
+                      />
+                      <div className="p-3.5 space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="font-semibold text-[#C49343] truncate">
+                            {camp.productName}
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              camp.status === 'approved' ? 'text-[#16A34A]' : 'text-[#8B5A12]'
+                            }`}
+                          >
+                            {camp.status === 'approved' ? 'Aprovado' : 'Rascunho'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-[#11100F] line-clamp-2">
+                          {camp.headline}
+                        </p>
+                      </div>
+                    </div>
+                    {camp.status !== 'approved' && (
+                      <div className="px-3.5 pb-3.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await approveCampaignAdmin({
+                              campaignId: camp.id,
+                              status: 'approved',
+                            });
+                            void loadStudioMeta();
+                          }}
+                          className="w-full py-1.5 rounded-lg border border-[#16A34A] text-[11px] font-semibold text-[#16A34A] hover:bg-[#ECF8F0]"
+                        >
+                          Aprovar Material
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          </motion.div>
+        )}
+
+        {/* SUB-ABA 3: MATRIZ DE CAPACIDADES, TESTES DE LIGAÇÃO & CONTROLO DE CUSTOS */}
+        {subTab === 'providers' && (
+          <motion.div
+            key="studio-tab-providers"
+            variants={tabPanelTransition}
+            initial="hidden"
+            animate="visible"
+            exit="exit"
+            className="space-y-6"
+          >
+          {/* Painel de Controlo de Custos */}
+          <form
+            onSubmit={(e) => void handleSaveQuotaConfig(e)}
+            className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#FAF5EF] pb-4">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                  Controlo de Custos &amp; Limites do Estúdio
+                </h3>
+                <p className="text-xs text-[#50382D]">
+                  As chaves de API são configuradas exclusivamente nas variáveis de ambiente do
+                  servidor (.env). Nunca são solicitadas nem expostas no navegador.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={savingQuota}
+                className="px-4 py-2.5 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {savingQuota ? 'A gravar...' : 'Guardar Limites'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Limite Mensal de Operações IA
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={quotaSettings.monthlyLimit}
+                  onChange={(e) =>
+                    setQuotaSettings((prev) => ({
+                      ...prev,
+                      monthlyLimit: Math.max(1, Number(e.target.value) || 60),
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#50382D] mb-1">
+                  Tamanho Máximo de Upload (MB)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={quotaSettings.maxImageUploadMb}
+                  onChange={(e) =>
+                    setQuotaSettings((prev) => ({
+                      ...prev,
+                      maxImageUploadMb: Math.max(1, Math.min(10, Number(e.target.value) || 5)),
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm tabular-nums"
+                />
+              </div>
+
+              <div className="flex items-center pt-5">
+                <label className="flex items-start gap-2.5 text-xs text-[#11100F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={quotaSettings.allowPaidProviders}
+                    onChange={(e) =>
+                      setQuotaSettings((prev) => ({
+                        ...prev,
+                        allowPaidProviders: e.target.checked,
+                      }))
+                    }
+                    className="accent-[#C49343] mt-0.5"
+                  />
+                  <span>
+                    <strong className="block">Autorizar providers/modelos pagos</strong>
+                    <span className="text-[11px] text-[#50382D]">
+                      Desativado por omissão para impedir cobranças automáticas.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </form>
+
+          {/* Tabela de Capacidades por Provider e Modelo */}
+          <section className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-[#11100F]">
+                  Capacidades Verificadas por Provider &amp; Modelo
+                </h3>
+                <p className="text-xs text-[#50382D]">
+                  Cada chamada executa apenas um provider selecionado manualmente — sem tentativas
+                  automáticas ocultas nem resultados simulados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadStudioMeta()}
+                className="px-3 py-2 rounded-lg border border-[#EBD5C1] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingProviders ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#EBD5C1] text-[11px] uppercase tracking-wider text-[#50382D]">
+                    <th className="py-2.5 pr-4">Provider / Modelo</th>
+                    <th className="py-2.5 px-3">Imagem Entrada</th>
+                    <th className="py-2.5 px-3">Edição Real</th>
+                    <th className="py-2.5 px-3">Custo</th>
+                    <th className="py-2.5 px-3">Estado</th>
+                    <th className="py-2.5 pl-3 text-right">Ligação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#FAF5EF]">
+                  {providers.map((cap) => {
+                    const key = `${cap.providerId}::${cap.modelId}`;
+                    const badge = getAvailabilityBadge(cap);
+                    const health = healthResults[key];
+                    return (
+                      <tr key={key} className="align-top">
+                        <td className="py-3 pr-4">
+                          <p className="font-semibold text-[#11100F]">{cap.modelLabel}</p>
+                          <p className="text-[11px] text-[#50382D]">
+                            {cap.providerLabel} · <code className="text-[10px]">{cap.modelId}</code>
+                          </p>
+                          <p className="text-[11px] text-[#50382D] mt-0.5">
+                            {cap.verifiedStatusNote}
+                          </p>
+                          {health && (
+                            <p
+                              className={`text-[11px] mt-1 font-medium ${
+                                health.ok ? 'text-[#1F6A3C]' : 'text-[#7B3B2D]'
+                              }`}
+                            >
+                              Teste ({health.durationMs} ms): {health.message}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {cap.supportsImageInput ? 'Sim' : 'Não'}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {cap.supportsImageEditing ? 'Sim' : 'Não'}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          {getPricingLabel(cap.pricingMode)}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded border text-[11px] font-semibold ${badge.toneClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={testingHealthKey === key}
+                            onClick={() => void handleTestHealth(cap)}
+                            className="px-3 py-1.5 rounded-lg border border-[#EBD5C1] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] disabled:opacity-50"
+                          >
+                            {testingHealthKey === key ? 'A testar...' : 'Testar'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Histórico Imutável de Chamadas IA */}
+          <section className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-4">
+            <h3 className="font-display text-lg font-semibold text-[#11100F]">
+              Registo de Auditoria e Consumo IA ({usageLogs.length})
+            </h3>
+            {usageLogs.length === 0 ? (
+              <p className="text-xs text-[#50382D]">
+                Ainda não existem operações registadas no VASS Creative Studio.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#EBD5C1] text-[11px] uppercase tracking-wider text-[#50382D]">
+                      <th className="py-2 pr-3">Data</th>
+                      <th className="py-2 px-3">Fase</th>
+                      <th className="py-2 px-3">Provider / Modelo</th>
+                      <th className="py-2 px-3">Estado</th>
+                      <th className="py-2 px-3 text-right">Duração</th>
+                      <th className="py-2 pl-3">Nota</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FAF5EF]">
+                    {usageLogs.map((log) => (
+                      <tr key={log.id} className="align-top">
+                        <td className="py-2.5 pr-3 whitespace-nowrap text-[#50382D] tabular-nums">
+                          {formatFirestoreTimestamp(log.createdAt)}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap font-medium text-[#11100F]">
+                          {log.phase}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap text-[#50382D]">
+                          {log.providerId} · {log.modelId}
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={`font-semibold ${
+                              log.status === 'success'
+                                ? 'text-[#1F6A3C]'
+                                : log.status === 'blocked_cost_control'
+                                  ? 'text-[#8B5A12]'
+                                  : 'text-[#7B3B2D]'
+                            }`}
+                          >
+                            {log.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap tabular-nums text-[#50382D]">
+                          {log.durationMs} ms
+                        </td>
+                        <td className="py-2.5 pl-3 text-[#50382D]">
+                          {log.errorMessage ? `${log.note} (${log.errorMessage})` : log.note}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
