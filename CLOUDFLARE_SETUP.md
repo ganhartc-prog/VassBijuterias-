@@ -28,6 +28,11 @@ Repositório GitHub: vass-acessorios
 - O painel administrativo (`dist-admin`) inclui `<meta name="robots" content="noindex, nofollow" />`, `robots.txt` com `Disallow: /`, cabeçalho HTTP `X-Robots-Tag: noindex, nofollow`, `Cache-Control: no-store` e aponta todas as chamadas `/api/*` para `https://vass-acessorios.pages.dev`.
 - Os cabeçalhos CORS em `functions/api/[[path]].ts` autorizam exclusivamente `https://vass-acessorios.pages.dev`, `https://vass-acessorios-admin.pages.dev`, pré-visualizações `https://*.vass-acessorios*.pages.dev` e `http://localhost:3000`.
 
+### Modo Direto (Cloudflare Pages Padrão — Unificado em `dist/`)
+Este projeto utiliza **Cloudflare Pages** (com `functions/api/[[path]].ts` e `pages_build_output_dir = "dist"` em `wrangler.toml`), **não Cloudflare Workers**.
+- **Integração GitHub → Cloudflare Pages:** criar como projeto **Pages** (não Worker), com **Build command:** `npm run build` e **Build output directory:** `dist` (remover qualquer comando `npx wrangler deploy`).
+- **Publicação manual por CLI:** `npx wrangler pages deploy dist --project-name=vass-acessorios` (ou `npm run deploy:pages`).
+
 ---
 
 ## 2. Variáveis de Ambiente no Cloudflare Pages

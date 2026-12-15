@@ -162,6 +162,16 @@ export default defineConfig(() => {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
 
+          if (appTarget === 'unified') {
+            const cfStoreDir = path.resolve(import.meta.dirname, 'cloudflare/store');
+            for (const fileName of ['_headers', '_redirects']) {
+              const srcFile = path.join(cfStoreDir, fileName);
+              if (fs.existsSync(srcFile)) {
+                fs.copyFileSync(srcFile, path.join(targetDistDir, fileName));
+              }
+            }
+          }
+
           if (isStoreBuild) {
             const cfStoreDir = path.resolve(import.meta.dirname, 'cloudflare/store');
             for (const fileName of ['_headers', '_redirects']) {
