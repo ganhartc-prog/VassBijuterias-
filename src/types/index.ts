@@ -142,6 +142,9 @@ export interface Product {
   isBestSeller?: boolean;
   salesCount?: number;
   isPromotion?: boolean;
+  isOwnerSuggestion?: boolean;
+  specialCollection?: string;
+  ownerConfirmed?: boolean;
   active: boolean;
   material: string;
   createdAt?: unknown;
@@ -253,6 +256,15 @@ export type BrandAssetKind =
 
 export type AssetApprovalStatus = 'draft' | 'approved' | 'rejected';
 
+export type VisualPipelineStage = 'original' | 'edited' | 'approved' | 'published';
+
+export type CatalogCompositionStyle =
+  | 'editorial_champagne'
+  | 'minimalismo_creme'
+  | 'exposicao_marmore'
+  | 'seda_dourada'
+  | 'macro_detalhes';
+
 export interface BrandAsset {
   id: string;
   title: string;
@@ -260,6 +272,14 @@ export interface BrandAsset {
   imageUrl: string;
   status: AssetApprovalStatus;
   publishedToStore: boolean;
+  pipelineStage?: VisualPipelineStage;
+  originalImageUrl?: string;
+  editedImageUrl?: string;
+  compositionStyle?: CatalogCompositionStyle;
+  modelCode?: string;
+  duplicateOfAssetId?: string;
+  qualityNote?: string;
+  isPrimaryProductPhoto?: boolean;
   linkedProductId?: string;
   notes?: string;
   createdByUid: string;
@@ -384,6 +404,8 @@ export type CatalogCollectionTab =
   | 'todos'
   | 'destaques'
   | 'novidades'
+  | 'sugestoes_proprietaria'
+  | 'colecoes_especiais'
   | 'mais_vendidos'
   | 'promocoes';
 

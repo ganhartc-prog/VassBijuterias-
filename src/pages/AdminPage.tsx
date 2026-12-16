@@ -42,6 +42,10 @@ import { AdminProductsTab } from '../components/admin/AdminProductsTab';
 import { AdminSecurityTab } from '../components/admin/AdminSecurityTab';
 import { AdminSettingsAndProfileTab } from '../components/admin/AdminSettingsAndProfileTab';
 import { AdminStockTab } from '../components/admin/AdminStockTab';
+import {
+  AdminVisualCatalogTab,
+  type StudioHandoffPayload,
+} from '../components/admin/AdminVisualCatalogTab';
 import { AdminVisualIdentityTab } from '../components/admin/AdminVisualIdentityTab';
 import { VassCreativeStudio } from '../components/admin/VassCreativeStudio';
 import { isAuthorizedAdminEmail } from '../config/admins';
@@ -108,6 +112,14 @@ const SECTION_META: SidebarSectionItem[] = [
     shortLabel: 'Produtos',
     subtitle: 'Catálogo, fotografias, preços, promoções e destaques.',
     icon: Gem,
+  },
+  {
+    id: 'catalogo-visual',
+    group: 'gestao',
+    label: 'Catálogo Visual',
+    shortLabel: 'Visual',
+    subtitle: 'GESTÃO DO CATÁLOGO VISUAL — Originais, edição WebP, aprovação e publicação.',
+    icon: ImageIcon,
   },
   {
     id: 'categorias',
@@ -222,6 +234,7 @@ export function AdminPage({
   const [loadingData, setLoadingData] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [stockFocusProductId, setStockFocusProductId] = useState<string | null>(null);
+  const [studioHandoff, setStudioHandoff] = useState<StudioHandoffPayload | null>(null);
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -658,6 +671,19 @@ export function AdminPage({
                   />
                 )}
 
+                {activeSection === 'catalogo-visual' && (
+                  <AdminVisualCatalogTab
+                    categories={categories}
+                    products={products}
+                    storageProvider={storeSettings?.storageProvider || 'local_server'}
+                    onReloadCatalog={onReloadCatalog}
+                    onSendToMarketingStudio={(payload) => {
+                      setStudioHandoff(payload);
+                      handleSelectSection('marketing-studio');
+                    }}
+                  />
+                )}
+
                 {activeSection === 'categorias' && (
                   <AdminCategoriesTab
                     categories={categories}
@@ -716,6 +742,7 @@ export function AdminPage({
                   <VassCreativeStudio
                     products={products}
                     storageProvider={storeSettings?.storageProvider || 'local_server'}
+                    incomingAsset={studioHandoff}
                     onReloadCatalog={onReloadCatalog}
                   />
                 )}

@@ -45,6 +45,7 @@ async function runTests(): Promise<void> {
     'src/components/ProductCard.tsx',
     'src/components/OfflineIndicator.tsx',
     'src/components/PWAInstallButton.tsx',
+    'src/config/realProductCatalog.ts',
     'public/offline.html',
   ];
 
@@ -111,6 +112,7 @@ async function runTests(): Promise<void> {
   const adminSections = [
     'dashboard',
     'produtos',
+    'catalogo-visual',
     'categorias',
     'encomendas',
     'clientes',
@@ -152,6 +154,7 @@ async function runTests(): Promise<void> {
   assert.equal(parseAppPathname('/admin/studio').adminSection, 'marketing-studio');
   assert.equal(parseAppPathname('/admin/identidade').adminSection, 'identidade-visual');
   assert.equal(parseAppPathname('/admin/biblioteca-assets').adminSection, 'assets');
+  assert.equal(parseAppPathname('/admin/galeria-visual').adminSection, 'catalogo-visual');
 
   assert.equal(
     resolveAdminRedirectPathname({ pathname: '/admin', accessDecision: 'unauthenticated' }),
@@ -400,6 +403,12 @@ async function runTests(): Promise<void> {
   const boutiquePageCode = readProjectFile('src/pages/BoutiquePage.tsx');
   assert.match(boutiquePageCode, /HeroCinematicSlider/);
   assert.match(boutiquePageCode, /publishedPromoBannerUrl/);
+  assert.match(boutiquePageCode, /NOVAS PEÇAS, NOVOS ENCANTOS/);
+  assert.match(boutiquePageCode, /REAL_EARRING_MODELS/);
+
+  const adminPageCode = readProjectFile('src/pages/AdminPage.tsx');
+  assert.match(adminPageCode, /AdminVisualCatalogTab/);
+  assert.match(adminPageCode, /studioHandoff/);
 
   const adminVisualCode = readProjectFile('src/components/admin/AdminVisualIdentityTab.tsx');
   assert.match(adminVisualCode, /saveBrandIdentityDraftAdmin/);
@@ -487,6 +496,13 @@ async function runTests(): Promise<void> {
   for (const jpgFile of jpgFiles) {
     const webpSibling = path.join(imagesDir, jpgFile.replace(/\.jpg$/i, '.webp'));
     assert.ok(fs.existsSync(webpSibling), `Versão WebP em falta para ${jpgFile}`);
+  }
+  const realCatalogDir = path.resolve(process.cwd(), 'src/assets/images/real-catalog');
+  const realCatalogJpgs = fs.readdirSync(realCatalogDir).filter((f) => f.endsWith('.jpg'));
+  assert.ok(realCatalogJpgs.length >= 15);
+  for (const jpgFile of realCatalogJpgs) {
+    const webpSibling = path.join(realCatalogDir, jpgFile.replace(/\.jpg$/i, '.webp'));
+    assert.ok(fs.existsSync(webpSibling), `Versão WebP em falta em real-catalog para ${jpgFile}`);
   }
   const safeImageCode = readProjectFile('src/components/SafeImage.tsx');
   assert.match(safeImageCode, /image\/webp/);

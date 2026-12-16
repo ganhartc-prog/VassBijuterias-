@@ -151,7 +151,15 @@ export function ProductDetailPage({
             role="button"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+              if (e.key === 'ArrowRight' && gallery.length > 1) {
+                e.preventDefault();
+                setSelectedImageIdx((idx) => (idx + 1) % gallery.length);
+                setZoomed(false);
+              } else if (e.key === 'ArrowLeft' && gallery.length > 1) {
+                e.preventDefault();
+                setSelectedImageIdx((idx) => (idx - 1 + gallery.length) % gallery.length);
+                setZoomed(false);
+              } else if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 setZoomed((z) => !z);
               }
@@ -204,29 +212,38 @@ export function ProductDetailPage({
 
           {gallery.length > 1 && (
             <div className="grid grid-cols-4 sm:grid-cols-5 gap-3">
-              {gallery.map((url, idx) => (
-                <motion.button
-                  whileTap={{ scale: 0.96 }}
-                  key={url}
-                  type="button"
-                  onClick={() => {
-                    setSelectedImageIdx(idx);
-                    setZoomed(false);
-                  }}
-                  aria-label={`Ver fotografia ${idx + 1} de ${product.name}`}
-                  className={`aspect-4/3 rounded-xl overflow-hidden border transition-all bg-white ${
-                    selectedImageIdx === idx
-                      ? 'border-[#C49343] ring-2 ring-[#C49343]/30'
-                      : 'border-[#EBD5C1] opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <SafeImage
-                    src={url}
-                    alt={`${product.name} - vista ${idx + 1}`}
-                    className="w-full h-full object-cover"
-                  />
-                </motion.button>
-              ))}
+              {gallery.map((url, idx) => {
+                const viewLabel =
+                  idx === 0 ? 'Principal' : idx === gallery.length - 1 && url.includes('macro') ? 'Detalhe' : `Vista ${idx + 1}`;
+                return (
+                  <motion.button
+                    whileTap={{ scale: 0.96 }}
+                    key={url}
+                    type="button"
+                    onClick={() => {
+                      setSelectedImageIdx(idx);
+                      setZoomed(false);
+                    }}
+                    aria-label={`Ver ${viewLabel} de ${product.name}`}
+                    className={`group rounded-xl overflow-hidden border transition-all bg-white text-left ${
+                      selectedImageIdx === idx
+                        ? 'border-[#C49343] ring-2 ring-[#C49343]/30'
+                        : 'border-[#EBD5C1] opacity-80 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="aspect-4/3 overflow-hidden">
+                      <SafeImage
+                        src={url}
+                        alt={`${product.name} — ${viewLabel}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <span className="block px-1.5 py-1 text-[10px] font-medium text-center text-[#50382D] truncate">
+                      {viewLabel}
+                    </span>
+                  </motion.button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -263,6 +280,12 @@ export function ProductDetailPage({
                   <span className="font-semibold text-[#991B1B]">Em Promoção</span>
                 </>
               )}
+              {product.isOwnerSuggestion && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#50382D]">Sugestão da proprietária</span>
+                </>
+              )}
             </div>
 
             <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#11100F] leading-tight">
@@ -292,9 +315,17 @@ export function ProductDetailPage({
 
           <dl className="border-t border-b border-[#EBD5C1] py-4 space-y-2.5 text-sm">
             <div className="flex items-start justify-between gap-4">
-              <dt className="text-[#50382D]">Material & Acabamento</dt>
+              <dt className="text-[#50382D]">Material &amp; Acabamento</dt>
               <dd className="text-[#11100F] font-medium text-right">{product.material}</dd>
             </div>
+            {product.specialCollection && (
+              <div className="flex items-start justify-between gap-4">
+                <dt className="text-[#50382D]">Coleção especial</dt>
+                <dd className="text-[#C49343] font-medium text-right">
+                  {product.specialCollection}
+                </dd>
+              </div>
+            )}
             <div className="flex items-start justify-between gap-4">
               <dt className="text-[#50382D]">Pagamento em Angola</dt>
               <dd className="text-[#11100F] font-medium text-right">

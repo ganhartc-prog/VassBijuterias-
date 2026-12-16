@@ -134,6 +134,21 @@ export const VISUAL_ASSETS = {
   heroSlideSpecialDesktop: '/src/assets/images/hero_slide_special_desktop_1796829409924.jpg',
   heroSlideSpecialMobile: '/src/assets/images/hero_slide_special_mobile_1796829411662.jpg',
   heroSlideGiftsDesktop: '/src/assets/images/hero_slide_gifts_desktop_1796829410720.jpg',
+  realEarring01Front: '/src/assets/images/real-catalog/earring_01_discos_front.jpg',
+  realEarring01Alt: '/src/assets/images/real-catalog/earring_01_discos_alt.jpg',
+  realEarring01Macro: '/src/assets/images/real-catalog/earring_01_discos_macro.jpg',
+  realEarring02Studio: '/src/assets/images/real-catalog/earring_02_gaiola_perola.jpg',
+  realEarring02Macro: '/src/assets/images/real-catalog/earring_02_gaiola_macro.jpg',
+  realEarring03Studio: '/src/assets/images/real-catalog/earring_03_esmeralda_arame.jpg',
+  realEarring03Macro: '/src/assets/images/real-catalog/earring_03_esmeralda_macro.jpg',
+  realEarring04Studio: '/src/assets/images/real-catalog/earring_04_gotas_espelhadas.jpg',
+  realEarring04Macro: '/src/assets/images/real-catalog/earring_04_gotas_macro.jpg',
+  realEarring05Studio: '/src/assets/images/real-catalog/earring_05_argolas_ovais.jpg',
+  realEarring05Macro: '/src/assets/images/real-catalog/earring_05_argolas_macro.jpg',
+  realEarring06Studio: '/src/assets/images/real-catalog/earring_06_meias_argolas.jpg',
+  realEarring06Macro: '/src/assets/images/real-catalog/earring_06_meias_macro.jpg',
+  realEarring07Studio: '/src/assets/images/real-catalog/earring_07_organico_perola.jpg',
+  realEarring07Macro: '/src/assets/images/real-catalog/earring_07_organico_macro.jpg',
 } as const;
 
 export const DEFAULT_HERO_SLIDES: HeroSlideConfig[] = [

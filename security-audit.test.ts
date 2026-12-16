@@ -26,6 +26,11 @@ import {
 } from './src/backend/mediaStorage.ts';
 import { resolvePublishedHeroSlides } from './src/components/HeroCinematicSlider.tsx';
 import { DEFAULT_HERO_SLIDES } from './src/config/brand.ts';
+import {
+  CATALOG_COMPOSITION_STYLES,
+  REAL_EARRING_MODELS,
+  REAL_EARRING_PHOTOS,
+} from './src/config/realProductCatalog.ts';
 import { parseAppPathname } from './src/router/routes.ts';
 import {
   buildWhatsAppContactUrl,
@@ -470,6 +475,34 @@ async function runSecurityAuditTests(): Promise<void> {
     assert.match(adminCfHeaders, /X-Robots-Tag:\s*noindex,\s*nofollow/);
     assert.match(adminCfHeaders, /Cache-Control:.*no-store/);
     assert.ok(!/pages\.dev/i.test(adminCfHeaders));
+
+    // 8. Integridade do Catálogo Real de Brincos (8 originais, 7 modelos, duplicado WA0001, 5 estilos, WebP)
+    assert.equal(REAL_EARRING_PHOTOS.length, 8);
+    assert.equal(REAL_EARRING_MODELS.length, 7);
+    assert.equal(CATALOG_COMPOSITION_STYLES.length, 5);
+
+    const dupPhoto = REAL_EARRING_PHOTOS.find((p) => p.id === 'real-photo-wa0001');
+    assert.ok(dupPhoto);
+    assert.equal(dupPhoto.viewRole, 'duplicate_angle');
+    assert.equal(dupPhoto.duplicateOfPhotoId, 'real-photo-wa0009-1');
+
+    for (const photo of REAL_EARRING_PHOTOS) {
+      assert.equal(photo.commercialConfirmationStatus, 'pendente para confirmação da proprietária');
+      const origAbs = path.resolve(process.cwd(), 'public', photo.originalUrl.replace(/^\//, ''));
+      const editedAbs = path.resolve(process.cwd(), photo.editedStudioUrl.replace(/^\//, ''));
+      const editedWebpAbs = editedAbs.replace(/\.jpg$/i, '.webp');
+      const macroAbs = path.resolve(process.cwd(), photo.macroDetailUrl.replace(/^\//, ''));
+      const macroWebpAbs = macroAbs.replace(/\.jpg$/i, '.webp');
+      assert.ok(fs.existsSync(origAbs), `Original intocado em falta: ${origAbs}`);
+      assert.ok(fs.existsSync(editedAbs), `Imagem tratada JPG em falta: ${editedAbs}`);
+      assert.ok(fs.existsSync(editedWebpAbs), `Imagem tratada WebP em falta: ${editedWebpAbs}`);
+      assert.ok(fs.existsSync(macroAbs), `Macro JPG em falta: ${macroAbs}`);
+      assert.ok(fs.existsSync(macroWebpAbs), `Macro WebP em falta: ${macroWebpAbs}`);
+    }
+    for (const model of REAL_EARRING_MODELS) {
+      assert.equal(model.commercialStatusLabel, 'Pendente para confirmação da proprietária');
+      assert.equal(model.supportedCompositions.length, 5);
+    }
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

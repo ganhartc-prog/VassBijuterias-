@@ -21,6 +21,7 @@ import { HeroCinematicSlider } from '../components/HeroCinematicSlider';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
 import { BRAND_INFO, VISUAL_ASSETS } from '../config/brand';
+import { REAL_EARRING_MODELS } from '../config/realProductCatalog';
 import type {
   AppRoute,
   CatalogCollectionTab,
@@ -118,12 +119,55 @@ export function BoutiquePage({
     [activeProducts],
   );
 
+  const ownerSuggestionProducts = useMemo(
+    () => activeProducts.filter((p) => p.isOwnerSuggestion).slice(0, 4),
+    [activeProducts],
+  );
+
+  const specialCollectionProducts = useMemo(
+    () =>
+      activeProducts
+        .filter((p) => Boolean(p.specialCollection?.trim()) || p.categoryId === 'conjuntos')
+        .slice(0, 4),
+    [activeProducts],
+  );
+
+  const bestSellerProducts = useMemo(() => {
+    if (!hasSalesHistory) return [];
+    return [...activeProducts]
+      .filter((p) => (p.salesCount ?? 0) > 0)
+      .sort((a, b) => (b.salesCount ?? 0) - (a.salesCount ?? 0))
+      .slice(0, 4);
+  }, [activeProducts, hasSalesHistory]);
+
+  const realEarringShowcase = useMemo(
+    () =>
+      REAL_EARRING_MODELS.map((model) => {
+        const liveMatch = activeProducts.find(
+          (p) =>
+            p.id === model.suggestedProductId ||
+            p.sku === `VA-${model.modelCode}` ||
+            p.imageUrl === model.studioImageUrl,
+        );
+        return { model, liveMatch };
+      }),
+    [activeProducts],
+  );
+
   const filteredCatalogProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
     const filtered = activeProducts.filter((product) => {
       if (collectionTab === 'destaques' && !product.featured) return false;
       if (collectionTab === 'novidades' && !product.isNew) return false;
+      if (collectionTab === 'sugestoes_proprietaria' && !product.isOwnerSuggestion) return false;
+      if (
+        collectionTab === 'colecoes_especiais' &&
+        !product.specialCollection?.trim() &&
+        product.categoryId !== 'conjuntos'
+      ) {
+        return false;
+      }
       if (collectionTab === 'promocoes' && !isProductOnPromotion(product)) return false;
       if (collectionTab === 'mais_vendidos' && (product.salesCount ?? 0) <= 0) return false;
 
@@ -373,6 +417,114 @@ export function BoutiquePage({
         </section>
       )}
 
+      {/* SECÇÃO EDITORIAL REAL: NOVAS PEÇAS, NOVOS ENCANTOS */}
+      {mode === 'home' && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#EBD5C1] pb-5">
+            <div>
+              <p className="text-xs uppercase tracking-[0.22em] text-[#C49343] font-semibold">
+                Fotografias Reais da Boutique · Caála, Huambo
+              </p>
+              <h2 className="font-display text-3xl font-semibold text-[#11100F] mt-1">
+                NOVAS PEÇAS, NOVOS ENCANTOS
+              </h2>
+              <p className="text-sm text-[#50382D] mt-1 max-w-2xl">
+                Sete modelos de brincos e argolas fotografados diretamente na boutique. Peças
+                ainda sem preço confirmado apresentam disponibilidade por consulta direta no
+                WhatsApp.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenCatalogWithCategory('brincos')}
+              className="group inline-flex items-center gap-1.5 text-xs font-semibold text-[#11100F] hover:text-[#C49343] transition-colors shrink-0"
+            >
+              <span>Ver Brincos no Catálogo</span>
+              <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
+            </button>
+          </div>
+
+          <motion.div
+            variants={staggerGrid}
+            initial="hidden"
+            whileInView="visible"
+            viewport={{ once: true, amount: 0.1 }}
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6"
+          >
+            {realEarringShowcase.map(({ model, liveMatch }) => {
+              if (liveMatch) {
+                return (
+                  <motion.div variants={staggerItem} key={model.modelCode}>
+                    <ProductCard product={liveMatch} onSelectProduct={onSelectProduct} />
+                  </motion.div>
+                );
+              }
+              const hoverSecondary = model.alternateStudioImageUrl || model.macroDetailImageUrl;
+              const inquiryText = `Olá VASS-ACESSÓRIOS! Gostaria de saber o preço em Kz e disponibilidade da peça real: ${model.provisionalVisualTitle} (${model.modelCode}).`;
+              return (
+                <motion.article
+                  variants={staggerItem}
+                  key={model.modelCode}
+                  className="group bg-white border border-[#EBD5C1] rounded-2xl overflow-hidden flex flex-col justify-between transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:shadow-sm hover:border-[#C49343]/60"
+                >
+                  <div>
+                    <div className="relative aspect-4/3 overflow-hidden bg-[#FAF5EF]">
+                      <SafeImage
+                        src={model.studioImageUrl}
+                        alt={model.provisionalVisualTitle}
+                        fallbackTitle={model.provisionalVisualTitle}
+                        className="w-full h-full object-cover transition-all duration-500 ease-out group-hover:scale-[1.03] group-hover:opacity-0"
+                      />
+                      <SafeImage
+                        src={hoverSecondary}
+                        alt={`${model.provisionalVisualTitle} — detalhe`}
+                        fallbackTitle={model.provisionalVisualTitle}
+                        className="absolute inset-0 w-full h-full object-cover opacity-0 scale-[1.01] transition-all duration-500 ease-out group-hover:opacity-100 group-hover:scale-[1.04]"
+                      />
+                    </div>
+
+                    <div className="p-5 space-y-2">
+                      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#50382D]">
+                        <span className="uppercase tracking-[0.14em] font-semibold text-[#C49343]">
+                          {model.categoryName}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>Fotografia real</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-[#11100F]">{model.modelCode}</span>
+                      </p>
+
+                      <h3 className="font-display text-lg font-semibold text-[#11100F] leading-snug">
+                        {model.provisionalVisualTitle}
+                      </h3>
+
+                      <p className="text-xs text-[#50382D] line-clamp-2 leading-relaxed">
+                        {model.visualSummary}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="px-5 pb-5 pt-3 border-t border-[#EBD5C1]/60 flex items-center justify-between gap-3">
+                    <p className="text-xs font-medium text-[#50382D]">
+                      Preço Kz sob confirmação
+                    </p>
+                    <a
+                      href={buildWhatsAppContactUrl(inquiryText, storeSettings?.whatsapp)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Consultar</span>
+                    </a>
+                  </div>
+                </motion.article>
+              );
+            })}
+          </motion.div>
+        </section>
+      )}
+
       {/* PÁGINA INICIAL: DESTAQUES / NOVIDADES / PROMOÇÕES REAIS OU ESTADO VAZIO */}
       {mode === 'home' && (
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
@@ -500,6 +652,123 @@ export function BoutiquePage({
                   </motion.div>
                 </div>
               )}
+
+              {ownerSuggestionProducts.length > 0 && (
+                <div className="space-y-6">
+                  <div className="flex items-end justify-between gap-4">
+                    <div>
+                      <p className="text-xs uppercase tracking-[0.2em] text-[#C49343] font-semibold">
+                        Curadoria Pessoal
+                      </p>
+                      <h3 className="font-display text-2xl font-semibold text-[#11100F] mt-1">
+                        Sugestões da Proprietária
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeCollectionTab('sugestoes_proprietaria');
+                        onSelectCategoryId('all');
+                        onNavigate('produtos');
+                      }}
+                      className="text-xs font-semibold text-[#11100F] hover:text-[#C49343] transition-colors"
+                    >
+                      Ver Sugestões
+                    </button>
+                  </div>
+                  <motion.div
+                    variants={staggerGrid}
+                    initial="hidden"
+                    whileInView="visible"
+                    viewport={{ once: true, amount: 0.1 }}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6"
+                  >
+                    {ownerSuggestionProducts.map((product) => (
+                      <motion.div variants={staggerItem} key={product.id}>
+                        <ProductCard product={product} onSelectProduct={onSelectProduct} />
+                      </motion.div>
+                    ))}
+                  </motion.div>
+                </div>
+              )}
+
+              {specialCollectionProducts.length > 0 && (
+                <div className="space-y-6">
+                  <div className="flex items-end justify-between gap-4">
+                    <div>
+                      <p className="text-xs uppercase tracking-[0.2em] text-[#C49343] font-semibold">
+                        Edições Selecionadas
+                      </p>
+                      <h3 className="font-display text-2xl font-semibold text-[#11100F] mt-1">
+                        Coleções Especiais
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeCollectionTab('colecoes_especiais');
+                        onSelectCategoryId('all');
+                        onNavigate('produtos');
+                      }}
+                      className="text-xs font-semibold text-[#11100F] hover:text-[#C49343] transition-colors"
+                    >
+                      Ver Coleções Especiais
+                    </button>
+                  </div>
+                  <motion.div
+                    variants={staggerGrid}
+                    initial="hidden"
+                    whileInView="visible"
+                    viewport={{ once: true, amount: 0.1 }}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6"
+                  >
+                    {specialCollectionProducts.map((product) => (
+                      <motion.div variants={staggerItem} key={product.id}>
+                        <ProductCard product={product} onSelectProduct={onSelectProduct} />
+                      </motion.div>
+                    ))}
+                  </motion.div>
+                </div>
+              )}
+
+              {hasSalesHistory && bestSellerProducts.length > 0 && (
+                <div className="space-y-6">
+                  <div className="flex items-end justify-between gap-4">
+                    <div>
+                      <p className="text-xs uppercase tracking-[0.2em] text-[#C49343] font-semibold">
+                        Preferidas das Clientes
+                      </p>
+                      <h3 className="font-display text-2xl font-semibold text-[#11100F] mt-1">
+                        Mais Vendidos
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeCollectionTab('mais_vendidos');
+                        onSelectCategoryId('all');
+                        onNavigate('produtos');
+                      }}
+                      className="text-xs font-semibold text-[#11100F] hover:text-[#C49343] transition-colors"
+                    >
+                      Ver Mais Vendidos
+                    </button>
+                  </div>
+                  <motion.div
+                    variants={staggerGrid}
+                    initial="hidden"
+                    whileInView="visible"
+                    viewport={{ once: true, amount: 0.1 }}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6"
+                  >
+                    {bestSellerProducts.map((product) => (
+                      <motion.div variants={staggerItem} key={product.id}>
+                        <ProductCard product={product} onSelectProduct={onSelectProduct} />
+                      </motion.div>
+                    ))}
+                  </motion.div>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -611,6 +880,8 @@ export function BoutiquePage({
                 { id: 'todos', label: 'Todos os produtos' },
                 { id: 'destaques', label: 'Destaques' },
                 { id: 'novidades', label: 'Novidades' },
+                { id: 'sugestoes_proprietaria', label: 'Sugestões da proprietária' },
+                { id: 'colecoes_especiais', label: 'Coleções especiais' },
                 ...(hasSalesHistory ? [{ id: 'mais_vendidos', label: 'Mais vendidos' }] : []),
                 { id: 'promocoes', label: 'Promoções' },
               ] as Array<{ id: CatalogCollectionTab; label: string }>

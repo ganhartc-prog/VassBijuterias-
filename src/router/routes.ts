@@ -4,6 +4,7 @@ import type { AppRoute } from '../types';
 export type AdminSection =
   | 'dashboard'
   | 'produtos'
+  | 'catalogo-visual'
   | 'categorias'
   | 'encomendas'
   | 'clientes'
@@ -19,6 +20,8 @@ export type AdminSection =
 const ADMIN_SECTION_ALIASES: Record<string, AdminSection> = {
   dashboard: 'dashboard',
   produtos: 'produtos',
+  'catalogo-visual': 'catalogo-visual',
+  'galeria-visual': 'catalogo-visual',
   categorias: 'categorias',
   encomendas: 'encomendas',
   clientes: 'clientes',

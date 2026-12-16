@@ -60,12 +60,10 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
               }`}
             />
             {secondaryImage && (
-              <img
+              <SafeImage
                 src={secondaryImage}
                 alt={`${product.name} — vista alternativa`}
-                loading="lazy"
-                decoding="async"
-                referrerPolicy="no-referrer"
+                fallbackTitle={product.name}
                 className="absolute inset-0 w-full h-full object-cover opacity-0 scale-[1.01] transition-all duration-500 ease-out group-hover:opacity-100 group-hover:scale-[1.04]"
               />
             )}
@@ -126,6 +124,12 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-semibold text-[#11100F]">Novidade</span>
+              </>
+            )}
+            {product.isOwnerSuggestion && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-semibold text-[#50382D]">Sugestão da proprietária</span>
               </>
             )}
           </div>

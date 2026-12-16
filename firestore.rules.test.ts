@@ -97,6 +97,14 @@ assert.match(rulesText, /'publishedPromoBannerUrl'/);
 assert.match(rulesText, /'publishedHeroSlides'/);
 assert.match(rulesText, /'heroSlidesDraft'/);
 assert.match(rulesText, /'publishedToProduct'/);
+assert.match(rulesText, /'isOwnerSuggestion'/);
+assert.match(rulesText, /'specialCollection'/);
+assert.match(rulesText, /'ownerConfirmed'/);
+assert.match(rulesText, /'pipelineStage'/);
+assert.match(rulesText, /'originalImageUrl'/);
+assert.match(rulesText, /'editedImageUrl'/);
+assert.match(rulesText, /'compositionStyle'/);
+assert.match(rulesText, /'isPrimaryProductPhoto'/);
 
 console.log(
   'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e acesso exclusivo rotaao.inc@gmail.com).',

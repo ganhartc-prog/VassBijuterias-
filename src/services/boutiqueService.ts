@@ -32,6 +32,7 @@ import type {
   BrandAssetKind,
   BrandIdentityDraft,
   CartItem,
+  CatalogCompositionStyle,
   Category,
   HeroSlideConfig,
   MarketingCampaign,
@@ -46,6 +47,7 @@ import type {
   StoreSettings,
   StudioQuotaSettings,
   UserProfile,
+  VisualPipelineStage,
 } from '../types';
 import { BLUEPRINT_LIMITS, isSafeMediaUrl, sanitizeText, slugifyId } from '../utils/formatters';
 
@@ -207,6 +209,8 @@ export async function upsertProduct(
             ? existing.data().salesCount
             : 0,
       isPromotion,
+      isOwnerSuggestion: Boolean(product.isOwnerSuggestion),
+      ownerConfirmed: Boolean(product.ownerConfirmed),
       active: Boolean(product.active),
       material: sanitizeText(
         product.material || 'Banho dourado artesanal',
@@ -215,6 +219,9 @@ export async function upsertProduct(
       createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (product.specialCollection && product.specialCollection.trim()) {
+      payload.specialCollection = sanitizeText(product.specialCollection, 80);
+    }
     if (typeof product.compareAtPriceAoa === 'number' && product.compareAtPriceAoa > priceAoa) {
       payload.compareAtPriceAoa = Math.round(product.compareAtPriceAoa);
     }
@@ -806,6 +813,14 @@ export async function upsertBrandAssetAdmin(params: {
   imageUrl: string;
   status?: AssetApprovalStatus;
   publishedToStore?: boolean;
+  pipelineStage?: VisualPipelineStage;
+  originalImageUrl?: string;
+  editedImageUrl?: string;
+  compositionStyle?: CatalogCompositionStyle;
+  modelCode?: string;
+  duplicateOfAssetId?: string;
+  qualityNote?: string;
+  isPrimaryProductPhoto?: boolean;
   linkedProductId?: string;
   notes?: string;
 }): Promise<string> {
@@ -822,6 +837,9 @@ export async function upsertBrandAssetAdmin(params: {
     const existing = await getDoc(ref);
     const status: AssetApprovalStatus = params.status ?? 'draft';
     const publishedToStore = status === 'approved' ? Boolean(params.publishedToStore) : false;
+    const derivedStage: VisualPipelineStage =
+      params.pipelineStage ??
+      (publishedToStore ? 'published' : status === 'approved' ? 'approved' : 'edited');
 
     const payload: Record<string, unknown> = {
       id,
@@ -832,6 +850,7 @@ export async function upsertBrandAssetAdmin(params: {
         : VISUAL_ASSETS.earringsPedestal,
       status,
       publishedToStore,
+      pipelineStage: derivedStage,
       createdByUid: existing.exists() ? existing.data().createdByUid : currentUser.uid,
       createdByEmail: existing.exists()
         ? existing.data().createdByEmail
@@ -839,6 +858,27 @@ export async function upsertBrandAssetAdmin(params: {
       createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+    if (params.originalImageUrl && isSafeMediaUrl(params.originalImageUrl)) {
+      payload.originalImageUrl = params.originalImageUrl;
+    }
+    if (params.editedImageUrl && isSafeMediaUrl(params.editedImageUrl)) {
+      payload.editedImageUrl = params.editedImageUrl;
+    }
+    if (params.compositionStyle) {
+      payload.compositionStyle = params.compositionStyle;
+    }
+    if (params.modelCode && params.modelCode.trim()) {
+      payload.modelCode = sanitizeText(params.modelCode, 40);
+    }
+    if (params.duplicateOfAssetId && params.duplicateOfAssetId.trim()) {
+      payload.duplicateOfAssetId = slugifyId(params.duplicateOfAssetId);
+    }
+    if (params.qualityNote !== undefined && params.qualityNote.trim()) {
+      payload.qualityNote = sanitizeText(params.qualityNote, 240);
+    }
+    if (typeof params.isPrimaryProductPhoto === 'boolean') {
+      payload.isPrimaryProductPhoto = params.isPrimaryProductPhoto;
+    }
     if (params.linkedProductId) {
       payload.linkedProductId = slugifyId(params.linkedProductId);
     }
@@ -859,6 +899,11 @@ export async function updateBrandAssetStatusAdmin(params: {
   assetId: string;
   status: AssetApprovalStatus;
   publishedToStore: boolean;
+  pipelineStage?: VisualPipelineStage;
+  isPrimaryProductPhoto?: boolean;
+  compositionStyle?: CatalogCompositionStyle;
+  editedImageUrl?: string;
+  notes?: string;
   linkedProductId?: string;
 }): Promise<void> {
   const currentUser = auth.currentUser;
@@ -867,14 +912,31 @@ export async function updateBrandAssetStatusAdmin(params: {
   }
   const path = `brandAssets/${params.assetId}`;
   try {
+    const published = params.status === 'approved' ? Boolean(params.publishedToStore) : false;
     const payload: Record<string, unknown> = {
       status: params.status,
-      publishedToStore: params.status === 'approved' ? Boolean(params.publishedToStore) : false,
+      publishedToStore: published,
+      pipelineStage:
+        params.pipelineStage ??
+        (published ? 'published' : params.status === 'approved' ? 'approved' : 'edited'),
       approvedByEmail: sanitizeText(currentUser.email, 160),
       updatedAt: serverTimestamp(),
     };
     if (params.linkedProductId) {
       payload.linkedProductId = slugifyId(params.linkedProductId);
+    }
+    if (typeof params.isPrimaryProductPhoto === 'boolean') {
+      payload.isPrimaryProductPhoto = params.isPrimaryProductPhoto;
+    }
+    if (params.compositionStyle) {
+      payload.compositionStyle = params.compositionStyle;
+    }
+    if (params.editedImageUrl && isSafeMediaUrl(params.editedImageUrl)) {
+      payload.editedImageUrl = params.editedImageUrl;
+      payload.imageUrl = params.editedImageUrl;
+    }
+    if (params.notes !== undefined) {
+      payload.notes = sanitizeText(params.notes, 240);
     }
     await updateDoc(doc(db, 'brandAssets', params.assetId), payload);
   } catch (error) {
@@ -896,6 +958,9 @@ export async function associateApprovedImageToProductAdmin(params: {
   imageUrl: string;
   title?: string;
   setAsPrimary?: boolean;
+  originalImageUrl?: string;
+  compositionStyle?: CatalogCompositionStyle;
+  modelCode?: string;
 }): Promise<void> {
   const productRef = doc(db, 'products', params.productId);
   const path = `products/${params.productId}`;
@@ -917,7 +982,7 @@ export async function associateApprovedImageToProductAdmin(params: {
 
     await updateDoc(productRef, {
       imageUrl: nextPrimary,
-      galleryUrls: nextGallery,
+      galleryUrls: nextGallery.length > 0 ? nextGallery : [nextPrimary],
       updatedAt: serverTimestamp(),
     });
 
@@ -925,10 +990,44 @@ export async function associateApprovedImageToProductAdmin(params: {
       title: params.title || `Foto aprovada — ${data.name}`,
       kind: 'product_photo',
       imageUrl: params.imageUrl,
+      originalImageUrl: params.originalImageUrl,
+      editedImageUrl: params.imageUrl,
+      compositionStyle: params.compositionStyle,
+      modelCode: params.modelCode,
+      isPrimaryProductPhoto: Boolean(params.setAsPrimary),
+      pipelineStage: 'published',
       status: 'approved',
       publishedToStore: true,
       linkedProductId: params.productId,
       notes: 'Associada diretamente ao catálogo oficial.',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeImageFromProductGalleryAdmin(params: {
+  productId: string;
+  imageUrl: string;
+}): Promise<void> {
+  const productRef = doc(db, 'products', params.productId);
+  const path = `products/${params.productId}`;
+  try {
+    const snap = await getDoc(productRef);
+    if (!snap.exists()) {
+      throw new Error('Produto não encontrado no catálogo oficial.');
+    }
+    const data = snap.data() as Product;
+    const currentGallery = Array.isArray(data.galleryUrls) ? [...data.galleryUrls] : [data.imageUrl];
+    const remaining = currentGallery.filter((u) => u !== params.imageUrl);
+    if (remaining.length === 0) {
+      throw new Error('O produto precisa manter pelo menos uma fotografia.');
+    }
+    const nextPrimary = data.imageUrl === params.imageUrl ? remaining[0] : data.imageUrl;
+    await updateDoc(productRef, {
+      imageUrl: nextPrimary,
+      galleryUrls: remaining,
+      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);

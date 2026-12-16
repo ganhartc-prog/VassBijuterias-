@@ -55,11 +55,21 @@ import type {
   StudioQuotaSettings,
 } from '../../types';
 import { buildWhatsAppContactUrl, formatFirestoreTimestamp, formatKz } from '../../utils/formatters';
+import { REAL_EARRING_MODELS } from '../../config/realProductCatalog';
 import { getExportFormatMeta, renderStudioPosterCanvas } from '../../utils/studioCanvas';
+
+export interface StudioIncomingAsset {
+  imageUrl: string;
+  title: string;
+  productId?: string;
+  modelCode?: string;
+  nonce: number;
+}
 
 interface VassCreativeStudioProps {
   products: Product[];
   storageProvider?: StorageProvider;
+  incomingAsset?: StudioIncomingAsset | null;
   onReloadCatalog?: () => Promise<void>;
 }
 
@@ -132,6 +142,7 @@ function getPricingLabel(mode: ImageProviderCapability['pricingMode']): string {
 export function VassCreativeStudio({
   products,
   storageProvider = 'local_server',
+  incomingAsset = null,
   onReloadCatalog,
 }: VassCreativeStudioProps) {
   const { isAdmin } = useAuth();
@@ -248,6 +259,72 @@ export function VassCreativeStudio({
       setLinkedProductId(products[0].id);
     }
   }, [products, linkedProductId]);
+
+  const loadPhotoFromUrl = useCallback(
+    async (imageUrl: string, fileNameHint: string, titleHint?: string) => {
+      try {
+        let dataUrl = imageUrl;
+        let mime = 'image/jpeg';
+        let sizeBytes = 0;
+
+        if (!imageUrl.startsWith('data:image/')) {
+          const res = await fetch(imageUrl);
+          const blob = await res.blob();
+          mime = blob.type && ACCEPTED_MIME_TYPES.has(blob.type) ? blob.type : 'image/jpeg';
+          sizeBytes = blob.size;
+          dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+            reader.readAsDataURL(blob);
+          });
+        } else {
+          sizeBytes = Math.round((imageUrl.length * 3) / 4);
+        }
+
+        const img = new Image();
+        img.onload = () => {
+          setUploadedPhoto({
+            dataUrl,
+            fileName: fileNameHint,
+            mimeType: mime,
+            sizeBytes,
+            width: img.naturalWidth,
+            height: img.naturalHeight,
+          });
+          setAnalysis(null);
+          setEditedResultUrl(null);
+          setEditError(null);
+          setEditResultNote(null);
+          setApprovedStudioImageUrl(null);
+          if (titleHint) {
+            setHeadline(titleHint);
+          }
+        };
+        img.src = dataUrl;
+      } catch {
+        pushToast({
+          type: 'error',
+          title: 'Não foi possível carregar a fotografia selecionada',
+          description: 'Carregue a fotografia diretamente do seu dispositivo.',
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    if (!incomingAsset?.imageUrl) return;
+    if (incomingAsset.productId && products.some((p) => p.id === incomingAsset.productId)) {
+      setLinkedProductId(incomingAsset.productId);
+    }
+    setSubTab('estudio');
+    void loadPhotoFromUrl(
+      incomingAsset.imageUrl,
+      `${incomingAsset.modelCode || 'vass-peca'}.jpg`,
+      incomingAsset.title,
+    );
+  }, [incomingAsset, products, loadPhotoFromUrl]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -960,6 +1037,34 @@ export function VassCreativeStudio({
                     Carregar fotografia atual desta peça no catálogo
                   </button>
                 )}
+
+                <div className="pt-2 space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-[#50382D]">
+                    Ou carregar modelo real dos 7 brincos fotografados
+                  </label>
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const m = REAL_EARRING_MODELS.find((item) => item.modelCode === e.target.value);
+                      if (m) {
+                        void loadPhotoFromUrl(
+                          m.studioImageUrl,
+                          `${m.modelCode.toLowerCase()}.jpg`,
+                          m.provisionalVisualTitle,
+                        );
+                      }
+                      e.target.value = '';
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
+                  >
+                    <option value="">Selecionar fotografia real tratada...</option>
+                    {REAL_EARRING_MODELS.map((m) => (
+                      <option key={m.modelCode} value={m.modelCode}>
+                        {m.modelCode} — {m.provisionalVisualTitle}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </section>
 
@@ -1291,21 +1396,30 @@ export function VassCreativeStudio({
                       <span>Aprovar e Levar para Exportação</span>
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={associatingProduct || !selectedProduct || !editedResultUrl}
-                      onClick={() =>
-                        editedResultUrl && void handleAssociateApprovedToProduct(editedResultUrl, true)
-                      }
-                      className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
-                    >
-                      <Save className="w-4 h-4 text-[#E5BD70]" />
-                      <span>
-                        {associatingProduct
-                          ? 'A aplicar ao produto...'
-                          : `Aprovar e Associar a "${selectedProduct?.name || 'Produto'}"`}
-                      </span>
-                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={associatingProduct || !selectedProduct || !editedResultUrl}
+                        onClick={() =>
+                          editedResultUrl && void handleAssociateApprovedToProduct(editedResultUrl, true)
+                        }
+                        className="py-2.5 px-3 rounded-lg bg-[#11100F] text-white text-[11px] font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5 text-[#E5BD70]" />
+                        <span>{associatingProduct ? 'A aplicar...' : 'Definir Principal'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={associatingProduct || !selectedProduct || !editedResultUrl}
+                        onClick={() =>
+                          editedResultUrl && void handleAssociateApprovedToProduct(editedResultUrl, false)
+                        }
+                        className="py-2.5 px-3 rounded-lg border border-[#11100F] text-[#11100F] text-[11px] font-semibold hover:bg-[#FAF5EF] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Save className="w-3.5 h-3.5 text-[#C49343]" />
+                        <span>Foto Secundária</span>
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -1525,6 +1639,13 @@ export function VassCreativeStudio({
                     <span>WhatsApp</span>
                   </a>
                 </div>
+                <p className="text-[11px] text-[#50382D] bg-[#FAF5EF] border border-[#EBD5C1] rounded-lg px-3 py-2 leading-relaxed">
+                  Partilha manual: descarregue o PNG em <strong className="text-[#11100F]">1:1</strong>,{' '}
+                  <strong className="text-[#11100F]">4:5</strong> ou{' '}
+                  <strong className="text-[#11100F]">9:16</strong>, copie a legenda acima e
+                  publique manualmente no WhatsApp Status, Instagram ou Facebook sem envios
+                  automáticos.
+                </p>
 
                 <div className="grid grid-cols-1 gap-2">
                   <button

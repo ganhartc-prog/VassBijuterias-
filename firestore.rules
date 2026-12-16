@@ -84,6 +84,7 @@ service cloud.firestore {
         'id', 'sku', 'name', 'categoryId', 'categoryName', 'description',
         'priceAoa', 'compareAtPriceAoa', 'stock', 'imageUrl', 'galleryUrls',
         'featured', 'isNew', 'isBestSeller', 'salesCount', 'isPromotion',
+        'isOwnerSuggestion', 'specialCollection', 'ownerConfirmed',
         'active', 'material', 'createdAt', 'updatedAt'
       ]) &&
       data.id == productId &&
@@ -104,6 +105,9 @@ service cloud.firestore {
       (!('isBestSeller' in data) || data.isBestSeller is bool) &&
       (!('salesCount' in data) || (data.salesCount is int && data.salesCount >= 0)) &&
       (!('isPromotion' in data) || data.isPromotion is bool) &&
+      (!('isOwnerSuggestion' in data) || data.isOwnerSuggestion is bool) &&
+      (!('specialCollection' in data) || isBoundedString(data.specialCollection, 80)) &&
+      (!('ownerConfirmed' in data) || data.ownerConfirmed is bool) &&
       data.active is bool &&
       isNonEmptyString(data.material, 80) &&
       data.createdAt is timestamp &&
@@ -297,6 +301,8 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'title', 'kind', 'imageUrl', 'status', 'publishedToStore',
+        'pipelineStage', 'originalImageUrl', 'editedImageUrl', 'compositionStyle',
+        'modelCode', 'duplicateOfAssetId', 'qualityNote', 'isPrimaryProductPhoto',
         'linkedProductId', 'notes', 'createdByUid', 'createdByEmail',
         'approvedByEmail', 'createdAt', 'updatedAt'
       ]) &&
@@ -307,6 +313,14 @@ service cloud.firestore {
       isNonEmptyString(data.imageUrl, 500) &&
       data.status in ['draft', 'approved', 'rejected'] &&
       data.publishedToStore is bool &&
+      (!('pipelineStage' in data) || data.pipelineStage in ['original', 'edited', 'approved', 'published']) &&
+      (!('originalImageUrl' in data) || isBoundedString(data.originalImageUrl, 500)) &&
+      (!('editedImageUrl' in data) || isBoundedString(data.editedImageUrl, 500)) &&
+      (!('compositionStyle' in data) || data.compositionStyle in ['editorial_champagne', 'minimalismo_creme', 'exposicao_marmore', 'seda_dourada', 'macro_detalhes']) &&
+      (!('modelCode' in data) || isBoundedString(data.modelCode, 40)) &&
+      (!('duplicateOfAssetId' in data) || isValidId(data.duplicateOfAssetId)) &&
+      (!('qualityNote' in data) || isBoundedString(data.qualityNote, 240)) &&
+      (!('isPrimaryProductPhoto' in data) || data.isPrimaryProductPhoto is bool) &&
       (!('linkedProductId' in data) || (isValidId(data.linkedProductId) && data.linkedProductId.size() <= 64)) &&
       (!('notes' in data) || isBoundedString(data.notes, 240)) &&
       isValidId(data.createdByUid) &&
@@ -475,6 +489,7 @@ service cloud.firestore {
           'sku', 'name', 'categoryId', 'categoryName', 'description',
           'priceAoa', 'compareAtPriceAoa', 'stock', 'imageUrl', 'galleryUrls',
           'featured', 'isNew', 'isBestSeller', 'salesCount', 'isPromotion',
+          'isOwnerSuggestion', 'specialCollection', 'ownerConfirmed',
           'active', 'material', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(productId);
@@ -660,6 +675,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'kind', 'imageUrl', 'status', 'publishedToStore',
+          'pipelineStage', 'originalImageUrl', 'editedImageUrl', 'compositionStyle',
+          'modelCode', 'duplicateOfAssetId', 'qualityNote', 'isPrimaryProductPhoto',
           'linkedProductId', 'notes', 'approvedByEmail', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(assetId);

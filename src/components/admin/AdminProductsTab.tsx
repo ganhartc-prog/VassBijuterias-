@@ -33,14 +33,22 @@ interface AdminProductsTabProps {
 }
 
 const PRESET_STUDIO_IMAGES = [
-  { label: 'Brincos em Pedestal Travertino', url: VISUAL_ASSETS.earringsPedestal },
-  { label: 'Colares sobre Seda Champagne', url: VISUAL_ASSETS.catColares },
-  { label: 'Pulseira Cinco Esferas & Argolas', url: VISUAL_ASSETS.braceletsRings },
-  { label: 'Anéis Esculturais Champagne', url: VISUAL_ASSETS.catAneis },
-  { label: 'Argolas Tubulares Douradas', url: VISUAL_ASSETS.catArgolas },
-  { label: 'Conjunto Coordenado de Luxo', url: VISUAL_ASSETS.catConjuntos },
-  { label: 'Outros Acessórios Femininos', url: VISUAL_ASSETS.catOutros },
-  { label: 'Embalagem & Caixa Champagne', url: VISUAL_ASSETS.packagingChampagne },
+  { label: 'Real MOD-01 · Brincos Discos Duplos Dourados', url: VISUAL_ASSETS.realEarring01Front },
+  { label: 'Real MOD-01 · Discos Duplos (Ângulo Secundário)', url: VISUAL_ASSETS.realEarring01Alt },
+  { label: 'Real MOD-02 · Brincos Esfera & Gaiola Dourada', url: VISUAL_ASSETS.realEarring02Studio },
+  { label: 'Real MOD-03 · Brincos Aro Trançado Esmeralda', url: VISUAL_ASSETS.realEarring03Studio },
+  { label: 'Real MOD-04 · Brincos Gota Dourada Espelhada', url: VISUAL_ASSETS.realEarring04Studio },
+  { label: 'Real MOD-05 · Argolas Ovais Tubulares Douradas', url: VISUAL_ASSETS.realEarring05Studio },
+  { label: 'Real MOD-06 · Meias Argolas Duplas Caneladas', url: VISUAL_ASSETS.realEarring06Studio },
+  { label: 'Real MOD-07 · Brincos Orgânicos Creme & Esfera', url: VISUAL_ASSETS.realEarring07Studio },
+  { label: 'Editorial · Brincos em Pedestal Travertino', url: VISUAL_ASSETS.earringsPedestal },
+  { label: 'Editorial · Colares sobre Seda Champagne', url: VISUAL_ASSETS.catColares },
+  { label: 'Editorial · Pulseira Cinco Esferas & Argolas', url: VISUAL_ASSETS.braceletsRings },
+  { label: 'Editorial · Anéis Esculturais Champagne', url: VISUAL_ASSETS.catAneis },
+  { label: 'Editorial · Argolas Tubulares Douradas', url: VISUAL_ASSETS.catArgolas },
+  { label: 'Editorial · Conjunto Coordenado de Luxo', url: VISUAL_ASSETS.catConjuntos },
+  { label: 'Editorial · Outros Acessórios Femininos', url: VISUAL_ASSETS.catOutros },
+  { label: 'Editorial · Embalagem & Caixa Champagne', url: VISUAL_ASSETS.packagingChampagne },
 ];
 
 export function AdminProductsTab({
@@ -68,6 +76,9 @@ export function AdminProductsTab({
   const [extraPhotoUrl, setExtraPhotoUrl] = useState('');
   const [featured, setFeatured] = useState(true);
   const [isNew, setIsNew] = useState(true);
+  const [isOwnerSuggestion, setIsOwnerSuggestion] = useState(false);
+  const [specialCollection, setSpecialCollection] = useState('');
+  const [ownerConfirmed, setOwnerConfirmed] = useState(true);
   const [active, setActive] = useState(true);
 
   const [savingProduct, setSavingProduct] = useState(false);
@@ -95,6 +106,9 @@ export function AdminProductsTab({
     setExtraPhotoUrl('');
     setFeatured(true);
     setIsNew(true);
+    setIsOwnerSuggestion(false);
+    setSpecialCollection('');
+    setOwnerConfirmed(true);
     setActive(true);
   };
 
@@ -123,6 +137,9 @@ export function AdminProductsTab({
     );
     setFeatured(product.featured);
     setIsNew(Boolean(product.isNew));
+    setIsOwnerSuggestion(Boolean(product.isOwnerSuggestion));
+    setSpecialCollection(product.specialCollection ?? '');
+    setOwnerConfirmed(product.ownerConfirmed ?? true);
     setActive(product.active);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -224,6 +241,9 @@ export function AdminProductsTab({
         featured,
         isNew,
         isPromotion: hasValidPromo,
+        isOwnerSuggestion,
+        specialCollection: specialCollection.trim() || undefined,
+        ownerConfirmed,
         active,
         material,
       });
@@ -557,6 +577,20 @@ export function AdminProductsTab({
             )}
           </div>
 
+          <div>
+            <label className="block text-xs font-medium text-[#50382D] mb-1">
+              Coleção especial (opcional)
+            </label>
+            <input
+              type="text"
+              maxLength={80}
+              value={specialCollection}
+              onChange={(e) => setSpecialCollection(e.target.value)}
+              placeholder="Ex.: Seleção Caála · Cerimónia & Brilho"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm"
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-3 pt-1 text-xs text-[#50382D]">
             <label className="inline-flex items-center gap-2 cursor-pointer">
               <input
@@ -581,6 +615,22 @@ export function AdminProductsTab({
                 onChange={(e) => setIsNew(e.target.checked)}
               />
               <span>Etiqueta Novidade</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isOwnerSuggestion}
+                onChange={(e) => setIsOwnerSuggestion(e.target.checked)}
+              />
+              <span>Sugestão da proprietária</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer col-span-2">
+              <input
+                type="checkbox"
+                checked={ownerConfirmed}
+                onChange={(e) => setOwnerConfirmed(e.target.checked)}
+              />
+              <span>Nome, preço e stock confirmados pela proprietária</span>
             </label>
           </div>
 
