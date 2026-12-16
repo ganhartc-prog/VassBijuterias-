@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { onRequest as cloudflareApiOnRequest } from './functions/api/[[path]].ts';
+import cloudflareWorker from './src/worker.ts';
 import {
   aggregateAndValidateCheckoutPayload,
   createVassApp,
@@ -343,67 +343,125 @@ async function runSecurityAuditTests(): Promise<void> {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
-    // 7. Cloudflare Pages Functions (/api/* Edge) & CORS estrito
-    assert.equal(
-      resolveAllowedCorsOrigin('https://vass-acessorios.pages.dev'),
-      'https://vass-acessorios.pages.dev',
-    );
-    assert.equal(
-      resolveAllowedCorsOrigin('https://vass-acessorios-admin.pages.dev'),
-      'https://vass-acessorios-admin.pages.dev',
-    );
-    assert.equal(
-      resolveAllowedCorsOrigin('https://preview-branch.vass-acessorios-admin.pages.dev'),
-      'https://preview-branch.vass-acessorios-admin.pages.dev',
-    );
-    assert.equal(resolveAllowedCorsOrigin('https://evil-attacker.com'), null);
+    // 7. Cloudflare Worker (/src/worker.ts + Static Assets) & CORS estrito workers.dev
+    const sampleStoreOrigin = 'https://vass-acessorios.conta-exemplo.workers.dev';
+    const sampleAdminOrigin = 'https://vass-acessorios-admin.conta-exemplo.workers.dev';
+    const samplePreviewAdminOrigin = 'https://pr-12-vass-acessorios-admin.conta-exemplo.workers.dev';
+    const otherAccountWorkerOrigin = 'https://vass-acessorios-admin.outra-conta.workers.dev';
 
-    const edgeHealthRes = await cloudflareApiOnRequest({
-      request: new Request('https://vass-acessorios.pages.dev/api/health'),
-      env: {},
-    });
+    assert.equal(
+      resolveAllowedCorsOrigin(sampleStoreOrigin, undefined, `${sampleStoreOrigin}/api/health`),
+      sampleStoreOrigin,
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin(sampleAdminOrigin, undefined, `${sampleStoreOrigin}/api/admin/session`),
+      sampleAdminOrigin,
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin(
+        samplePreviewAdminOrigin,
+        undefined,
+        `${sampleStoreOrigin}/api/admin/session`,
+      ),
+      samplePreviewAdminOrigin,
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin(
+        otherAccountWorkerOrigin,
+        undefined,
+        `${sampleStoreOrigin}/api/admin/session`,
+      ),
+      null,
+      'Origem workers.dev de outra conta Cloudflare deve ser bloqueada',
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin('https://evil-attacker.com', undefined, `${sampleStoreOrigin}/api/health`),
+      null,
+    );
+
+    const mockAssetsBinding = {
+      async fetch(req: Request | string): Promise<Response> {
+        const reqUrl = typeof req === 'string' ? req : req.url;
+        return new Response(`<html><body>SPA:${new URL(reqUrl).pathname}</body></html>`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      },
+    };
+
+    const edgeHealthRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/health`),
+      { ASSETS: mockAssetsBinding },
+    );
     assert.equal(edgeHealthRes.status, 200);
     assert.equal(edgeHealthRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(edgeHealthRes.headers.get('x-content-type-options'), 'nosniff');
 
-    const edgeCorsAllowedRes = await cloudflareApiOnRequest({
-      request: new Request('https://vass-acessorios.pages.dev/api/admin/session', {
+    const edgeCorsAllowedRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/admin/session`, {
         method: 'OPTIONS',
-        headers: { Origin: 'https://vass-acessorios-admin.pages.dev' },
+        headers: { Origin: sampleAdminOrigin },
       }),
-      env: {},
-    });
-    assert.equal(edgeCorsAllowedRes.status, 204);
-    assert.equal(
-      edgeCorsAllowedRes.headers.get('access-control-allow-origin'),
-      'https://vass-acessorios-admin.pages.dev',
+      { ASSETS: mockAssetsBinding },
     );
+    assert.equal(edgeCorsAllowedRes.status, 204);
+    assert.equal(edgeCorsAllowedRes.headers.get('access-control-allow-origin'), sampleAdminOrigin);
 
-    const edgeCorsEvilRes = await cloudflareApiOnRequest({
-      request: new Request('https://vass-acessorios.pages.dev/api/admin/session', {
+    const edgeCorsEvilRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/admin/session`, {
         method: 'OPTIONS',
         headers: { Origin: 'https://evil-attacker.com' },
       }),
-      env: {},
-    });
+      { ASSETS: mockAssetsBinding },
+    );
     assert.equal(edgeCorsEvilRes.status, 204);
     assert.equal(edgeCorsEvilRes.headers.get('access-control-allow-origin'), null);
 
-    const edgeUnauthSession = await cloudflareApiOnRequest({
-      request: new Request('https://vass-acessorios.pages.dev/api/admin/session'),
-      env: {},
-    });
+    const edgeUnauthSession = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/admin/session`),
+      { ASSETS: mockAssetsBinding },
+    );
     assert.equal(edgeUnauthSession.status, 401);
 
-    const edgeUnauthCheckout = await cloudflareApiOnRequest({
-      request: new Request('https://vass-acessorios.pages.dev/api/orders/checkout', {
+    const edgeUnauthCheckout = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/orders/checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ items: [] }),
       }),
-      env: {},
-    });
+      { ASSETS: mockAssetsBinding },
+    );
     assert.equal(edgeUnauthCheckout.status, 401);
+
+    // Worker deve encaminhar rotas SPA /admin* para ASSETS e aplicar noindex + no-store + DENY
+    const workerAdminRouteRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/admin/login`),
+      { ASSETS: mockAssetsBinding },
+    );
+    assert.equal(workerAdminRouteRes.status, 200);
+    assert.equal(workerAdminRouteRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(workerAdminRouteRes.headers.get('x-frame-options'), 'DENY');
+    assert.match(workerAdminRouteRes.headers.get('cache-control') || '', /no-store/);
+
+    // Worker em modo WORKER_MODE=admin protege todas as rotas da raiz /
+    const workerStandaloneAdminRes = await cloudflareWorker.fetch(
+      new Request(`${sampleAdminOrigin}/`),
+      { ASSETS: mockAssetsBinding, WORKER_MODE: 'admin' },
+    );
+    assert.equal(workerStandaloneAdminRes.status, 200);
+    assert.equal(workerStandaloneAdminRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(workerStandaloneAdminRes.headers.get('x-frame-options'), 'DENY');
+    assert.match(workerStandaloneAdminRes.headers.get('cache-control') || '', /no-store/);
+
+    // Verificar ausência de Cloudflare Pages (pages.dev / pages_build_output_dir) em ficheiros de runtime e Wrangler
+    const wranglerToml = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.toml'), 'utf-8');
+    assert.match(wranglerToml, /^name\s*=\s*"vass-acessorios"/m);
+    assert.match(wranglerToml, /^main\s*=\s*"src\/worker\.ts"/m);
+    assert.match(wranglerToml, /^compatibility_date\s*=\s*"2026-12-16"/m);
+    assert.match(wranglerToml, /^workers_dev\s*=\s*true/m);
+    assert.match(wranglerToml, /^directory\s*=\s*"\.\/dist"/m);
+    assert.match(wranglerToml, /^not_found_handling\s*=\s*"single-page-application"/m);
+    assert.ok(!/pages_build_output_dir|pages\.dev/i.test(wranglerToml));
 
     const adminCfHeaders = fs.readFileSync(
       path.resolve(process.cwd(), 'cloudflare/admin/_headers'),
@@ -411,6 +469,7 @@ async function runSecurityAuditTests(): Promise<void> {
     );
     assert.match(adminCfHeaders, /X-Robots-Tag:\s*noindex,\s*nofollow/);
     assert.match(adminCfHeaders, /Cache-Control:.*no-store/);
+    assert.ok(!/pages\.dev/i.test(adminCfHeaders));
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

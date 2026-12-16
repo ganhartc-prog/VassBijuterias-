@@ -1,104 +1,108 @@
-# Guia de Publicação GitHub + Cloudflare Pages (Plano Gratuito) — VASS-ACESSÓRIOS
+# Guia de Publicação GitHub + Cloudflare Workers (Plano Gratuito) — VASS-ACESSÓRIOS
 
-Este guia detalha como publicar a **VASS-ACESSÓRIOS** com orçamento **0 Kz**, utilizando um único repositório GitHub (`vass-acessorios`), duas implantações independentes no **Cloudflare Pages** e a mesma base de dados/autenticação **Firebase**.
+Este guia detalha como publicar a **VASS-ACESSÓRIOS** com orçamento **0 Kz**, utilizando o repositório GitHub (`vass-acessorios`), **Cloudflare Workers + Workers Static Assets** em subdomínio gratuito `workers.dev` e a mesma base de dados/autenticação **Firebase**.
+
+> **Nota sobre o subdomínio `workers.dev`:** A Cloudflare atribui automaticamente o subdomínio da sua conta (`https://vass-acessorios.<seu-subdominio>.workers.dev`) após a criação/deploy do Worker. Não inventar nem fixar subdomínios de terceiros no código.
 
 ---
 
-## 1. Arquitetura de Produção no Cloudflare Pages
+## 1. Arquitetura em Cloudflare Workers + Static Assets
 
 ```text
 Repositório GitHub: vass-acessorios
- ├── Projeto 1: vass-acessorios (Loja Pública + API Backend Edge)
- │    ├── Build Command:   npm run build:store
- │    ├── Output Dir:      dist-store
- │    ├── Pages Functions: /functions/api/[[path]].ts -> /api/*
- │    └── URL:             https://vass-acessorios.pages.dev
+ ├── Worker Principal: vass-acessorios (wrangler.toml)
+ │    ├── Entrypoint:       src/worker.ts (/api/* e proteção /admin*)
+ │    ├── Build Command:    npm run build
+ │    ├── Static Assets:    ./dist (not_found_handling = "single-page-application")
+ │    └── URL atribuído:    https://vass-acessorios.<seu-subdominio>.workers.dev
  │
- └── Projeto 2: vass-acessorios-admin (Painel Administrativo Independente)
-      ├── Build Command:   npm run build:admin
-      ├── Output Dir:      dist-admin
-      ├── VITE_API_BASE_URL = https://vass-acessorios.pages.dev
-      └── URL:             https://vass-acessorios-admin.pages.dev
+ └── Worker Admin Independente (opcional): vass-acessorios-admin (wrangler.admin.toml)
+      ├── Entrypoint:       src/worker.ts (WORKER_MODE = "admin")
+      ├── Build Command:    npm run build:admin
+      ├── Static Assets:    ./dist-admin (not_found_handling = "single-page-application")
+      ├── VITE_API_BASE_URL = https://vass-acessorios.<seu-subdominio>.workers.dev
+      └── URL atribuído:    https://vass-acessorios-admin.<seu-subdominio>.workers.dev
              │
              ▼ Mesma infraestrutura Firebase & Backend (/api/*)
      Cloud Firestore + Firebase Auth + Firebase Storage + Provedores IA
 ```
 
-- A loja pública (`dist-store`) **não inclui** o chunk `AdminPage` no JavaScript compilado.
-- O painel administrativo (`dist-admin`) inclui `<meta name="robots" content="noindex, nofollow" />`, `robots.txt` com `Disallow: /`, cabeçalho HTTP `X-Robots-Tag: noindex, nofollow`, `Cache-Control: no-store` e aponta todas as chamadas `/api/*` para `https://vass-acessorios.pages.dev`.
-- Os cabeçalhos CORS em `functions/api/[[path]].ts` autorizam exclusivamente `https://vass-acessorios.pages.dev`, `https://vass-acessorios-admin.pages.dev`, pré-visualizações `https://*.vass-acessorios*.pages.dev` e `http://localhost:3000`.
-
-### Modo Direto (Cloudflare Pages Padrão — Unificado em `dist/`)
-Este projeto utiliza **Cloudflare Pages** (com `functions/api/[[path]].ts` e `pages_build_output_dir = "dist"` em `wrangler.toml`), **não Cloudflare Workers**.
-- **Integração GitHub → Cloudflare Pages:** criar como projeto **Pages** (não Worker), com **Build command:** `npm run build` e **Build output directory:** `dist` (remover qualquer comando `npx wrangler deploy`).
-- **Publicação manual por CLI:** `npx wrangler pages deploy dist --project-name=vass-acessorios` (ou `npm run deploy:pages`).
+- **Por que o erro `"Missing entry-point to Worker script or assets directory"` ocorria:** anteriormente `wrangler.toml` usava `pages_build_output_dir` (exclusivo do Cloudflare Pages), incompatível com `npx wrangler deploy`. Com `main = "src/worker.ts"` e `[assets] directory = "./dist"`, o comando `npx wrangler deploy` publica simultaneamente o Worker `/api/*` e os ficheiros estáticos compilados em `dist/`.
+- **Rotas SPA:** `not_found_handling = "single-page-application"` serve `index.html` em navegações diretas (`/produtos`, `/sobre`, `/admin/login`), enquanto `run_worker_first = ["/api/*", "/admin", "/admin/*"]` garante que `/api/*` nunca devolve HTML e `/admin*` recebe sempre `X-Robots-Tag: noindex, nofollow`, `X-Frame-Options: DENY` e `Cache-Control: no-store`.
+- **CORS seguro:** `src/backend/vassApiCore.ts` valida pedidos same-origin, Workers irmãos da mesma conta Cloudflare (`*.<conta>.workers.dev`) e origens explicitamente configuradas em `APP_URL`, `STOREFRONT_URL` e `ADMIN_URL`.
 
 ---
 
-## 2. Variáveis de Ambiente no Cloudflare Pages
+## 2. Configuração Cloudflare Workers Builds (GitHub) ou CLI
 
-### A. Projeto `vass-acessorios` (Loja + API Edge)
+### A. Integração GitHub → Cloudflare Workers Builds
+No painel Cloudflare (**Workers & Pages → Create → Import a repository**):
+- **Build command:** `npm run build`
+- **Deploy command:** `npx wrangler deploy`
+- **Root directory:** `/`
 
-**Build & Deploy (Environment Variables — Plaintext):**
-| Variável | Valor |
-| --- | --- |
-| `NODE_VERSION` | `22` |
-| `VITE_APP_TARGET` | `store` |
-| `VITE_API_BASE_URL` | *(vazio — utiliza `/api/*` na própria origem)* |
-| `VITE_STOREFRONT_URL` | `https://vass-acessorios.pages.dev` |
+### B. Deploy Manual por CLI
+```bash
+# Worker principal (Loja + API + Admin sob /admin)
+npm run build
+npx wrangler deploy
+# ou diretamente: npm run deploy
 
-**Runtime / Pages Functions (Encrypted Secrets — NUNCA usar `VITE_`):**
+# Worker administrativo separado (opcional, após publicar o Worker principal)
+VITE_API_BASE_URL="https://vass-acessorios.<seu-subdominio>.workers.dev" \
+VITE_STOREFRONT_URL="https://vass-acessorios.<seu-subdominio>.workers.dev" \
+npm run build:admin
+npx wrangler deploy -c wrangler.admin.toml
+```
+
+---
+
+## 3. Variáveis e Segredos no Cloudflare Worker
+
+### Secrets (Runtime do Worker — NUNCA usar prefixo `VITE_`)
+Configurar via Dashboard ou `npx wrangler secret put <NOME>`:
+
 | Segredo | Obrigatório | Finalidade |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Sim (para IA) | Copywriting, geração e análise de peças no VASS Creative Studio. |
-| `APP_URL` | Recomendado | `https://vass-acessorios.pages.dev` |
+| `APP_URL` | Recomendado | URL `workers.dev` atribuído ao Worker principal. |
 | `HUGGINGFACE_API_KEY` | Opcional | Edição de imagens gratuita via Hugging Face Inference Router. |
 | `CLOUDFLARE_ACCOUNT_ID` | Opcional | Workers AI (até 10.000 Neurons/dia gratuitos). |
 | `CLOUDFLARE_API_TOKEN` | Opcional | Workers AI API Token. |
 | `NVIDIA_API_KEY` | Opcional | Diagnóstico NVIDIA NIM. |
 | `APMIX_API_KEY` | Opcional | Gateway comercial Apimix.ai (bloqueado por omissão). |
 
-### B. Projeto `vass-acessorios-admin` (Painel Admin)
+### Variáveis de Build (`VITE_*` — apenas quando usar Worker Admin separado)
+- `VITE_APP_TARGET=admin`
+- `VITE_API_BASE_URL=https://vass-acessorios.<seu-subdominio>.workers.dev`
+- `VITE_STOREFRONT_URL=https://vass-acessorios.<seu-subdominio>.workers.dev`
 
-**Build & Deploy (Environment Variables — Plaintext):**
-| Variável | Valor |
-| --- | --- |
-| `NODE_VERSION` | `22` |
-| `VITE_APP_TARGET` | `admin` |
-| `VITE_API_BASE_URL` | `https://vass-acessorios.pages.dev` |
-| `VITE_STOREFRONT_URL` | `https://vass-acessorios.pages.dev` |
-
-*(Não adicionar segredos de API no projeto administrativo; todas as chamadas autenticadas vão para `https://vass-acessorios.pages.dev/api/*`.)*
+*(Não adicionar segredos de API no Worker administrativo separado; todas as chamadas autenticadas vão para o Worker principal.)*
 
 ---
 
-## 3. Configuração Obrigatória no Firebase Console
+## 4. Configuração Obrigatória no Firebase Console
 
-Para que o início de sessão Google e Email/Palavra-passe funcione nos dois endereços Cloudflare Pages:
+Após o primeiro deploy do Worker revelar o seu URL `workers.dev`:
 
 1. Abrir **Firebase Console** → projeto **`gen-lang-client-0172401259`**.
 2. Ir a **Authentication → Settings → Authorized domains → Add domain**.
-3. Adicionar exatamente:
-   - `vass-acessorios.pages.dev`
-   - `vass-acessorios-admin.pages.dev`
-4. Em **Storage**, ativar **Firebase Storage** (plano Spark gratuito) e aplicar `storage.rules` — obrigatório para carregamentos de imagem no Cloudflare Pages, pois o ambiente Edge não possui disco local persistente (`/uploads`).
+3. Adicionar o domínio atribuído pela Cloudflare (ex.: `vass-acessorios.<seu-subdominio>.workers.dev` e, se usar Worker separado, `vass-acessorios-admin.<seu-subdominio>.workers.dev`).
+4. Em **Storage**, ativar **Firebase Storage** (plano Spark gratuito) e aplicar `storage.rules` — obrigatório para carregamentos de imagem em produção, pois Cloudflare Workers não possui disco local persistente (`/uploads`).
 
 ---
 
-## 4. Segredos no GitHub Actions (CI/CD Automático)
+## 5. Segredos no GitHub Actions (`.github/workflows/deploy-cloudflare.yml`)
 
-Para ativar `.github/workflows/deploy-cloudflare.yml`:
-1. Criar o repositório **`vass-acessorios`** no GitHub e enviar o código (`main` para produção, branches como `develop`/`dev` ou PRs para pré-visualização).
-2. No GitHub: **Settings → Secrets and variables → Actions → New repository secret**:
+1. No GitHub: **Settings → Secrets and variables → Actions → Repository secrets**:
    - `CLOUDFLARE_ACCOUNT_ID`
-   - `CLOUDFLARE_API_TOKEN` (token com permissão *Cloudflare Pages: Edit*)
-3. Ao publicar na branch `main` ou `master`, o workflow executa lint, regras Firebase, testes OWASP, compila `dist-store` e `dist-admin` e implanta ambos os projetos.
+   - `CLOUDFLARE_API_TOKEN` (token com permissão *Edit Cloudflare Workers*)
+2. *(Opcional)* Para publicar também `vass-acessorios-admin`, definir em **Actions → Variables** `STOREFRONT_WORKERS_URL` com o URL `https://vass-acessorios.<seu-subdominio>.workers.dev`.
 
 ---
 
-## 5. Limites do Plano Gratuito (Orçamento 0 Kz)
+## 6. Limites do Plano Gratuito (Orçamento 0 Kz)
 
-- **Cloudflare Pages Free:** sites estáticos e largura de banda ilimitados; até **500 builds/mês**; 1 build concorrente.
-- **Cloudflare Pages Functions Free:** até **100.000 pedidos/dia** e 10 ms de tempo de CPU por pedido (chamadas HTTP externas de IA e Firestore REST aguardam I/O sem consumir CPU contínuo).
-- **Armazenamento de ficheiros:** em Cloudflare Pages o disco é efémero (`POST /api/media/upload` devolve HTTP `501`), devendo utilizar-se **Firebase Cloud Storage** ou URLs HTTPS externos nas Configurações da loja.
+- **Cloudflare Workers Free:** até **100.000 pedidos/dia** ao script Worker e entrega gratuita de Static Assets (`dist/`).
+- **Armazenamento de ficheiros:** em Cloudflare Workers o disco local é efémero (`POST /api/media/upload` devolve HTTP `501`), devendo utilizar-se **Firebase Cloud Storage** ou URLs HTTPS externos nas Configurações da loja.
 - **Firebase Spark Free:** Firestore (50.000 leituras, 20.000 escritas, 20.000 remoções/dia) + Authentication gratuito.

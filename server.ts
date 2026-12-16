@@ -109,7 +109,7 @@ export async function createVassApp(options?: {
 
   ensureUploadDir();
 
-  // Cabeçalhos de segurança globais (compatíveis com iframe AI Studio, Cloudflare Pages e popups Firebase Auth)
+  // Cabeçalhos de segurança globais (compatíveis com iframe AI Studio, Cloudflare Workers e popups Firebase Auth)
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');

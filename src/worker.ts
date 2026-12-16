@@ -1,5 +1,5 @@
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
-import { setFirebaseAppletConfig } from '../../src/backend/firestoreRest.ts';
+import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
+import { setFirebaseAppletConfig } from './backend/firestoreRest.ts';
 import {
   authenticateAdminUserFromHeader,
   authenticateVerifiedUserFromHeader,
@@ -15,9 +15,15 @@ import {
   handleStudioProviders,
   handleStudioProvidersHealth,
   resolveAllowedCorsOrigin,
-} from '../../src/backend/vassApiCore.ts';
+} from './backend/vassApiCore.ts';
 
-interface CloudflareEnv {
+export interface WorkerAssetsBinding {
+  fetch(request: Request | string): Promise<Response>;
+}
+
+export interface WorkerEnv {
+  ASSETS?: WorkerAssetsBinding;
+  WORKER_MODE?: string;
   GEMINI_API_KEY?: string;
   NVIDIA_API_KEY?: string;
   APMIX_API_KEY?: string;
@@ -25,20 +31,14 @@ interface CloudflareEnv {
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_API_TOKEN?: string;
   APP_URL?: string;
-  [key: string]: string | undefined;
-}
-
-interface CFPagesContext {
-  request: Request;
-  env: CloudflareEnv;
-  params?: {
-    path?: string | string[];
-  };
+  STOREFRONT_URL?: string;
+  ADMIN_URL?: string;
+  [key: string]: unknown;
 }
 
 const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
-function syncEdgeEnvToProcessEnv(env: CloudflareEnv): void {
+function syncEdgeEnvToProcessEnv(env: WorkerEnv): void {
   setFirebaseAppletConfig({
     apiKey: firebaseConfig.apiKey,
     projectId: firebaseConfig.projectId,
@@ -46,7 +46,7 @@ function syncEdgeEnvToProcessEnv(env: CloudflareEnv): void {
   });
 
   if (typeof process !== 'undefined' && process.env) {
-    const keys: Array<keyof CloudflareEnv> = [
+    const keys: Array<keyof WorkerEnv> = [
       'GEMINI_API_KEY',
       'NVIDIA_API_KEY',
       'APMIX_API_KEY',
@@ -54,6 +54,8 @@ function syncEdgeEnvToProcessEnv(env: CloudflareEnv): void {
       'CLOUDFLARE_ACCOUNT_ID',
       'CLOUDFLARE_API_TOKEN',
       'APP_URL',
+      'STOREFRONT_URL',
+      'ADMIN_URL',
     ];
     for (const key of keys) {
       const val = env[key];
@@ -64,9 +66,9 @@ function syncEdgeEnvToProcessEnv(env: CloudflareEnv): void {
   }
 }
 
-function buildSecurityAndCorsHeaders(
+function buildApiSecurityAndCorsHeaders(
   request: Request,
-  env: CloudflareEnv,
+  env: WorkerEnv,
 ): Headers {
   const headers = new Headers();
   headers.set('Content-Type', 'application/json; charset=utf-8');
@@ -77,9 +79,13 @@ function buildSecurityAndCorsHeaders(
   headers.set('X-Robots-Tag', 'noindex, nofollow');
   headers.set('Cache-Control', 'no-store');
 
+  const extraAllowedUrls = [env.APP_URL, env.STOREFRONT_URL, env.ADMIN_URL].filter(
+    (v): v is string => typeof v === 'string' && v.trim().length > 0,
+  );
   const allowedOrigin = resolveAllowedCorsOrigin(
     request.headers.get('Origin'),
-    env.APP_URL,
+    extraAllowedUrls,
+    request.url,
   );
   if (allowedOrigin) {
     headers.set('Access-Control-Allow-Origin', allowedOrigin);
@@ -91,11 +97,7 @@ function buildSecurityAndCorsHeaders(
   return headers;
 }
 
-function jsonResponse(
-  status: number,
-  data: unknown,
-  headers: Headers,
-): Response {
+function jsonResponse(status: number, data: unknown, headers: Headers): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers,
@@ -135,11 +137,8 @@ async function readSafeJsonBody(
   }
 }
 
-export async function onRequest(context: CFPagesContext): Promise<Response> {
-  const { request, env } = context;
-  syncEdgeEnvToProcessEnv(env);
-
-  const headers = buildSecurityAndCorsHeaders(request, env);
+async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Response> {
+  const headers = buildApiSecurityAndCorsHeaders(request, env);
   if (request.method === 'OPTIONS') {
     headers.delete('Content-Type');
     return new Response(null, { status: 204, headers });
@@ -240,7 +239,7 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
       501,
       {
         error:
-          'Armazenamento local em disco não está disponível no Cloudflare Pages Edge. Utilize "Firebase Cloud Storage" nas definições ou indique um URL HTTPS seguro.',
+          'Armazenamento local em disco não está disponível no Cloudflare Workers. Utilize "Firebase Cloud Storage" nas definições ou indique um URL HTTPS seguro.',
       },
       headers,
     );
@@ -333,3 +332,69 @@ export async function onRequest(context: CFPagesContext): Promise<Response> {
 
   return jsonResponse(404, { error: 'Endpoint API não encontrado.' }, headers);
 }
+
+async function handleStaticAssetRequest(request: Request, env: WorkerEnv): Promise<Response> {
+  if (!env.ASSETS) {
+    return new Response(
+      JSON.stringify({
+        error: 'Binding ASSETS de Workers Static Assets não configurado.',
+      }),
+      {
+        status: 500,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      },
+    );
+  }
+
+  const assetResponse = await env.ASSETS.fetch(request);
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+  const isAdminRoute =
+    env.WORKER_MODE === 'admin' || pathname === '/admin' || pathname.startsWith('/admin/');
+
+  const outHeaders = new Headers(assetResponse.headers);
+  if (!outHeaders.has('X-Content-Type-Options')) {
+    outHeaders.set('X-Content-Type-Options', 'nosniff');
+  }
+  if (!outHeaders.has('Referrer-Policy')) {
+    outHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  }
+  if (!outHeaders.has('Permissions-Policy')) {
+    outHeaders.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  }
+  if (!outHeaders.has('Cross-Origin-Opener-Policy')) {
+    outHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  }
+
+  if (isAdminRoute) {
+    outHeaders.set('X-Robots-Tag', 'noindex, nofollow');
+    outHeaders.set('X-Frame-Options', 'DENY');
+    const contentType = outHeaders.get('Content-Type') || '';
+    const isHtmlOrRoute =
+      contentType.includes('text/html') || !pathname.split('/').pop()?.includes('.');
+    if (isHtmlOrRoute) {
+      outHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      outHeaders.set('Pragma', 'no-cache');
+    }
+  }
+
+  return new Response(assetResponse.body, {
+    status: assetResponse.status,
+    statusText: assetResponse.statusText,
+    headers: outHeaders,
+  });
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv = {}): Promise<Response> {
+    syncEdgeEnvToProcessEnv(env);
+    const url = new URL(request.url);
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      return handleApiRequest(request, env);
+    }
+    return handleStaticAssetRequest(request, env);
+  },
+};

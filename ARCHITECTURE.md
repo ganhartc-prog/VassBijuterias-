@@ -6,13 +6,13 @@ A aplicação segue o modelo **Monólito Modular Full-Stack**, onde uma única b
 
 ```text
 Browser / PWA (React 19 + Vite + Imagens WebP com fallback JPG)
- ├── Loja Pública (vass-acessorios.pages.dev ou /)
- └── Painel Administrativo Independente (vass-acessorios-admin.pages.dev ou /admin/*)
+ ├── Loja Pública (https://vass-acessorios.<conta>.workers.dev ou /)
+ └── Painel Administrativo Independente (/admin/* ou https://vass-acessorios-admin.<conta>.workers.dev)
         │
         ▼ HTTPS / Bearer Firebase ID Token (via getApiUrl -> /api/* ou VITE_API_BASE_URL)
 Núcleo API Partilhado (src/backend/vassApiCore.ts)
  ├── Adaptador Node.js: server.ts (Express, Porta 3000, /uploads locais, Vite dev/prod)
- └── Adaptador Edge:  functions/api/[[path]].ts (Cloudflare Pages Functions, CORS restrito)
+ └── Adaptador Edge:  src/worker.ts (Cloudflare Worker + Workers Static Assets, CORS restrito)
       ├── /api/health
       ├── /api/orders/checkout        (validação server-side de preços, taxas e limites)
       ├── /api/admin/session          (verificação de administrador autorizado + emailVerified)
@@ -24,14 +24,17 @@ Núcleo API Partilhado (src/backend/vassApiCore.ts)
 Google Firebase (Projeto: gen-lang-client-0172401259)
  ├── Firebase Authentication
  ├── Cloud Firestore (BD: ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead)
- └── Firebase Storage (recomendado para Cloudflare) ou /public/uploads (servidor local Node)
+ └── Firebase Storage (recomendado para Cloudflare Workers) ou /public/uploads (servidor local Node)
 ```
 
 ## 2. Separação Loja Pública vs. Painel Administrativo
 
+- **Cloudflare Workers + Static Assets (`wrangler.toml` & `wrangler.admin.toml`):**
+  - `wrangler.toml` define o Worker `vass-acessorios` com `main = "src/worker.ts"`, `workers_dev = true`, `assets.directory = "./dist"`, `not_found_handling = "single-page-application"` e `run_worker_first = ["/api/*", "/admin", "/admin/*"]`.
+  - `wrangler.admin.toml` permite publicar opcionalmente um segundo Worker isolado (`vass-acessorios-admin`) com `WORKER_MODE = "admin"` sobre `dist-admin/`.
 - **Modos de Compilação (`VITE_APP_TARGET` em `vite.config.ts`, `src/App.tsx` e `src/router/routes.ts`):**
-  - `unified` (`npm run build` → `dist/`): serve ambas as aplicações na mesma origem (AI Studio / Node).
-  - `store` (`npm run build:store` → `dist-store/`): elimina o código de `AdminPage` do bundle final, gera `robots.txt` + `sitemap.xml` para `vass-acessorios.pages.dev` e inclui `_headers` + `_redirects`.
+  - `unified` (`npm run build` → `dist/`): serve ambas as aplicações sob `vass-acessorios` (AI Studio / Node / Worker principal), com `AdminPage` em lazy chunk separado e proteção de cabeçalhos `/admin*` no servidor/Worker.
+  - `store` (`npm run build:store` → `dist-store/`): elimina o chunk `AdminPage` do bundle final, gera `robots.txt` + `sitemap.xml` para o domínio configurado em `VITE_STOREFRONT_URL` e inclui `_headers`.
   - `admin` (`npm run build:admin` → `dist-admin/`): arranca diretamente no painel administrativo, injeta `<meta name="robots" content="noindex, nofollow" />`, `robots.txt` (`Disallow: /`), `_headers` com `X-Robots-Tag: noindex, nofollow` + `Cache-Control: no-store`, remove `sitemap.xml` e comunica com `VITE_API_BASE_URL`.
 - **Service Worker PWA (`vite.config.ts`):** exclui `/api/*`, `/admin*` e `/uploads/*` na loja, faz cache *StaleWhileRevalidate* das imagens WebP/JPG e ativa modo `selfDestroying` no build exclusivo administrativo.
 

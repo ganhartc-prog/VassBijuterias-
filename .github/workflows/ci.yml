@@ -39,10 +39,15 @@ jobs:
       - name: Executar suite de auditoria OWASP e QA
         run: npx tsx security-audit.test.ts
 
-      - name: Compilar build unificado (AI Studio / Node)
-        run: npm run build
+      - name: Compilar build principal Workers Static Assets (dist/)
+        run: |
+          npm run build
+          test -f dist/index.html
+          test -f dist/_headers
+          test -f dist/manifest.webmanifest
+          test -f dist/sw.js
 
-      - name: Compilar build exclusivo Loja Pública (Cloudflare Storefront)
+      - name: Compilar build exclusivo Loja Pública (dist-store/)
         run: npm run build:store
 
       - name: Verificar ausência de chunk AdminPage em dist-store
@@ -52,14 +57,10 @@ jobs:
             exit 1
           fi
           test -f dist-store/_headers
-          test -f dist-store/_redirects
           test -f dist-store/robots.txt
           test -f dist-store/sitemap.xml
 
-      - name: Compilar build exclusivo Painel Admin (Cloudflare Admin)
-        env:
-          VITE_API_BASE_URL: https://vass-acessorios.pages.dev
-          VITE_STOREFRONT_URL: https://vass-acessorios.pages.dev
+      - name: Compilar build exclusivo Painel Admin (dist-admin/)
         run: npm run build:admin
 
       - name: Verificar isolamento SEO e headers em dist-admin
@@ -68,4 +69,3 @@ jobs:
           grep -q 'Disallow: /' dist-admin/robots.txt
           test ! -e dist-admin/sitemap.xml
           test -f dist-admin/_headers
-          test -f dist-admin/_redirects

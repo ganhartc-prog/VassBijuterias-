@@ -236,7 +236,7 @@ function BoutiqueAppRouter() {
     navigatePublic('produtos');
   };
 
-  // APLICAÇÃO ADMINISTRATIVA COMPLETAMENTE INDEPENDENTE (/admin/* ou vass-acessorios-admin.pages.dev)
+  // APLICAÇÃO ADMINISTRATIVA COMPLETAMENTE INDEPENDENTE (/admin/* ou Worker vass-acessorios-admin)
   if (
     LazyAdminPage &&
     (import.meta.env.VITE_APP_TARGET === 'admin' || appMode === 'admin')

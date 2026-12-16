@@ -30,5 +30,5 @@ export function getStorefrontUrl(): string {
   if (raw && /^https?:\/\//i.test(raw.trim())) {
     return raw.trim().replace(/\/+$/, '');
   }
-  return 'https://vass-acessorios.pages.dev';
+  return '';
 }

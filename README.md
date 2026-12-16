@@ -32,7 +32,7 @@ Boutique digital de bijuterias e acessórios femininos sediada na **Caála, prov
 - **Frontend & PWA:** React 19, TypeScript, Tailwind CSS v4, Motion (`motion/react`), Lucide Icons, `vite-plugin-pwa` e imagens editoriais otimizadas em **WebP** (com fallback `.jpg`)
 - **Backend Híbrido (Node + Edge):**
   - Servidor Express (`server.ts` na porta `3000`) para desenvolvimento e execução Node.js no AI Studio
-  - **Cloudflare Pages Functions** (`/functions/api/[[path]].ts`) partilhando exatamente a mesma lógica de negócio (`/src/backend/vassApiCore.ts`)
+  - **Cloudflare Worker + Static Assets** (`/src/worker.ts` + `wrangler.toml`) partilhando exatamente a mesma lógica de negócio (`/src/backend/vassApiCore.ts`)
 - **Autenticação & Base de Dados:** Firebase Authentication (Google Sign-In e Email/Palavra-passe) + Cloud Firestore (`ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead`) + Firebase Storage opcional ou armazenamento local controlado em `/uploads` (Node)
 - **IA Multimodal (Opcional / Servidor):** Google Gemini (`@google/genai`), com adaptadores adicionais controlados por chave no servidor (Hugging Face, Cloudflare Workers AI, NVIDIA NIM, Apimix.ai)
 
@@ -53,14 +53,15 @@ npm run lint:rules
 npx tsx admin-access.test.ts
 npx tsx firestore.rules.test.ts
 npx tsx security-audit.test.ts
-npm run build        # Build unificado -> dist/ (AI Studio / Node)
-npm run build:store  # Build exclusivo Loja Pública -> dist-store/ (vass-acessorios.pages.dev)
-npm run build:admin  # Build exclusivo Painel Admin -> dist-admin/ (vass-acessorios-admin.pages.dev)
+npm run build        # Build principal -> dist/ (AI Studio / Node e Cloudflare Worker vass-acessorios)
+npm run build:store  # Build exclusivo Loja Pública -> dist-store/ (sem chunk AdminPage)
+npm run build:admin  # Build exclusivo Painel Admin -> dist-admin/ (Worker separado vass-acessorios-admin)
+npm run deploy       # Build + publicação em Cloudflare Workers (npx wrangler deploy)
 ```
 
 ## Índice de Documentação
 
-- [Guia GitHub + Cloudflare Pages (Grátis)](./CLOUDFLARE_SETUP.md)
+- [Guia GitHub + Cloudflare Workers (Grátis)](./CLOUDFLARE_SETUP.md)
 - [Arquitetura da Aplicação](./ARCHITECTURE.md)
 - [Guia de Deployment e Produção](./DEPLOYMENT.md)
 - [Configuração Firebase](./FIREBASE_SETUP.md)

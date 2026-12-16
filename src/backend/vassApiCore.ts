@@ -77,34 +77,64 @@ export interface ApiActionResult<T = unknown> {
 }
 
 const STATIC_ALLOWED_CORS_ORIGINS = new Set([
-  'https://vass-acessorios.pages.dev',
-  'https://vass-acessorios-admin.pages.dev',
   'http://localhost:3000',
   'http://127.0.0.1:3000',
 ]);
 
 export function resolveAllowedCorsOrigin(
   requestOrigin: string | null | undefined,
-  extraAppUrl?: string | null,
+  extraAllowedUrls?: string | Array<string | null | undefined> | null,
+  requestUrl?: string | null,
 ): string | null {
   if (!requestOrigin) return null;
   const trimmed = requestOrigin.trim();
   if (STATIC_ALLOWED_CORS_ORIGINS.has(trimmed)) {
     return trimmed;
   }
-  if (/^https:\/\/[a-z0-9-]+\.vass-acessorios(?:-admin)?\.pages\.dev$/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (extraAppUrl && extraAppUrl.startsWith('http')) {
+
+  if (requestUrl) {
     try {
-      const normalizedExtra = new URL(extraAppUrl).origin;
-      if (trimmed === normalizedExtra) {
+      const reqUrlObj = new URL(requestUrl);
+      if (trimmed === reqUrlObj.origin) {
         return trimmed;
       }
+      const workerHostMatch = reqUrlObj.hostname.match(
+        /^(?:[a-z0-9-]+-)?vass-acessorios(?:-admin)?\.([a-z0-9-]+)\.workers\.dev$/i,
+      );
+      if (workerHostMatch) {
+        const accountSubdomain = workerHostMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const siblingWorkerPattern = new RegExp(
+          `^https:\\/\\/(?:[a-z0-9-]+-)?vass-acessorios(?:-admin)?\\.${accountSubdomain}\\.workers\\.dev$`,
+          'i',
+        );
+        if (siblingWorkerPattern.test(trimmed)) {
+          return trimmed;
+        }
+      }
     } catch {
-      // Ignore malformed APP_URL
+      // Ignore malformed request URL
     }
   }
+
+  const candidateList = Array.isArray(extraAllowedUrls)
+    ? extraAllowedUrls
+    : extraAllowedUrls
+      ? [extraAllowedUrls]
+      : [];
+
+  for (const rawExtra of candidateList) {
+    if (typeof rawExtra === 'string' && /^https?:\/\//i.test(rawExtra.trim())) {
+      try {
+        const normalizedExtra = new URL(rawExtra.trim()).origin;
+        if (trimmed === normalizedExtra) {
+          return trimmed;
+        }
+      } catch {
+        // Ignore malformed URL
+      }
+    }
+  }
+
   return null;
 }
 

@@ -449,7 +449,7 @@ async function runTests(): Promise<void> {
   assert.match(heroSliderCode, /useReducedMotion/);
   assert.match(adminVisualCode, /heroSlidesDraft/);
 
-  // 14. Modos Split Builds Cloudflare Pages (store vs admin) + imagens WebP
+  // 14. Modos Split Builds Cloudflare Workers (store vs admin) + imagens WebP
   assert.equal(parseAppPathname('/admin/dashboard', 'store').appMode, 'public');
   assert.equal(isAdminPathname('/admin/dashboard', 'store'), false);
   assert.equal(

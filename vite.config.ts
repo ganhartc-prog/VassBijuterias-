@@ -144,10 +144,14 @@ export default defineConfig(() => {
               .replace(/<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/gi, '');
           }
           if (isStoreBuild) {
-            return html.replace(
-              /https:\/\/ais-pre-z2scuw4kixwc7kvaizzahi-528042541265\.europe-west3\.run\.app/g,
-              'https://vass-acessorios.pages.dev',
-            );
+            const rawStorefrontUrl = process.env.VITE_STOREFRONT_URL?.trim();
+            if (rawStorefrontUrl && /^https?:\/\//i.test(rawStorefrontUrl)) {
+              const normalizedOrigin = rawStorefrontUrl.replace(/\/+$/, '');
+              return html.replace(
+                /https:\/\/ais-pre-z2scuw4kixwc7kvaizzahi-528042541265\.europe-west3\.run\.app/g,
+                normalizedOrigin,
+              );
+            }
           }
           return html;
         },
@@ -163,54 +167,54 @@ export default defineConfig(() => {
           }
 
           if (appTarget === 'unified') {
-            const cfStoreDir = path.resolve(import.meta.dirname, 'cloudflare/store');
-            for (const fileName of ['_headers', '_redirects']) {
-              const srcFile = path.join(cfStoreDir, fileName);
-              if (fs.existsSync(srcFile)) {
-                fs.copyFileSync(srcFile, path.join(targetDistDir, fileName));
-              }
+            const cfHeaders = path.resolve(import.meta.dirname, 'cloudflare/store/_headers');
+            if (fs.existsSync(cfHeaders)) {
+              fs.copyFileSync(cfHeaders, path.join(targetDistDir, '_headers'));
             }
           }
 
           if (isStoreBuild) {
-            const cfStoreDir = path.resolve(import.meta.dirname, 'cloudflare/store');
-            for (const fileName of ['_headers', '_redirects']) {
-              const srcFile = path.join(cfStoreDir, fileName);
-              if (fs.existsSync(srcFile)) {
-                fs.copyFileSync(srcFile, path.join(targetDistDir, fileName));
-              }
+            const cfHeaders = path.resolve(import.meta.dirname, 'cloudflare/store/_headers');
+            if (fs.existsSync(cfHeaders)) {
+              fs.copyFileSync(cfHeaders, path.join(targetDistDir, '_headers'));
             }
+            const rawStorefrontUrl = process.env.VITE_STOREFRONT_URL?.trim();
+            const normalizedOrigin =
+              rawStorefrontUrl && /^https?:\/\//i.test(rawStorefrontUrl)
+                ? rawStorefrontUrl.replace(/\/+$/, '')
+                : '';
+
+            const robotsLines = [
+              'User-agent: *',
+              'Allow: /',
+              'Disallow: /admin',
+              'Disallow: /admin/',
+              'Disallow: /api/',
+            ];
+            if (normalizedOrigin) {
+              robotsLines.push('', `Sitemap: ${normalizedOrigin}/sitemap.xml`);
+            }
+            robotsLines.push('');
             fs.writeFileSync(
               path.join(targetDistDir, 'robots.txt'),
-              [
-                'User-agent: *',
-                'Allow: /',
-                'Disallow: /admin',
-                'Disallow: /admin/',
-                'Disallow: /api/',
-                '',
-                'Sitemap: https://vass-acessorios.pages.dev/sitemap.xml',
-                '',
-              ].join('\n'),
+              robotsLines.join('\n'),
               'utf-8',
             );
+
             const sitemapSrc = path.join(targetDistDir, 'sitemap.xml');
-            if (fs.existsSync(sitemapSrc)) {
+            if (normalizedOrigin && fs.existsSync(sitemapSrc)) {
               const updatedSitemap = fs
                 .readFileSync(sitemapSrc, 'utf-8')
                 .replace(
                   /https:\/\/ais-pre-z2scuw4kixwc7kvaizzahi-528042541265\.europe-west3\.run\.app/g,
-                  'https://vass-acessorios.pages.dev',
+                  normalizedOrigin,
                 );
               fs.writeFileSync(sitemapSrc, updatedSitemap, 'utf-8');
             }
           } else if (isAdminBuild) {
-            const cfAdminDir = path.resolve(import.meta.dirname, 'cloudflare/admin');
-            for (const fileName of ['_headers', '_redirects']) {
-              const srcFile = path.join(cfAdminDir, fileName);
-              if (fs.existsSync(srcFile)) {
-                fs.copyFileSync(srcFile, path.join(targetDistDir, fileName));
-              }
+            const cfHeaders = path.resolve(import.meta.dirname, 'cloudflare/admin/_headers');
+            if (fs.existsSync(cfHeaders)) {
+              fs.copyFileSync(cfHeaders, path.join(targetDistDir, '_headers'));
             }
             fs.writeFileSync(
               path.join(targetDistDir, 'robots.txt'),

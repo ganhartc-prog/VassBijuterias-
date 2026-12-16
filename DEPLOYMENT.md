@@ -1,15 +1,15 @@
 # Guia de Deployment e Produção — VASS-ACESSÓRIOS
 
-Este guia descreve a colocação em produção preservando o orçamento inicial zero e a separação entre loja pública e painel administrativo.
+Este guia descreve a colocação em produção preservando o orçamento inicial zero, a infraestrutura **Cloudflare Workers + Workers Static Assets (`workers.dev`)** e a separação entre loja pública e painel administrativo.
 
-## 1. Endereços de Execução (AI Studio & Cloudflare Pages)
+## 1. Endereços de Execução (AI Studio & Cloudflare Workers)
 
 - **AI Studio (Desenvolvimento / Pré-visualização unificada):**
   - `https://ais-dev-z2scuw4kixwc7kvaizzahi-528042541265.europe-west3.run.app`
   - `https://ais-pre-z2scuw4kixwc7kvaizzahi-528042541265.europe-west3.run.app`
-- **Cloudflare Pages (Alojamento Gratuito Destino):**
-  - **Loja Pública + API Functions:** `https://vass-acessorios.pages.dev` (`npm run build:store` → `dist-store`)
-  - **Painel Administrativo Independente:** `https://vass-acessorios-admin.pages.dev` (`npm run build:admin` → `dist-admin`)
+- **Cloudflare Workers + Static Assets (Alojamento Gratuito Destino):**
+  - **Worker Principal (`wrangler.toml`):** `vass-acessorios` (`npm run build` → `dist/` + `src/worker.ts`) → `https://vass-acessorios.<seu-subdominio>.workers.dev`
+  - **Worker Admin Independente (`wrangler.admin.toml`, opcional):** `vass-acessorios-admin` (`npm run build:admin` → `dist-admin/`) → `https://vass-acessorios-admin.<seu-subdominio>.workers.dev`
   - Consultar todos os detalhes passo a passo em [CLOUDFLARE_SETUP.md](./CLOUDFLARE_SETUP.md).
 
 ## 2. Pré-Requisitos de Ambiente
@@ -19,9 +19,9 @@ Variáveis de servidor (configurar nos **Secrets / Environment Variables**, nunc
 | Variável | Obrigatória | Finalidade |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Obrigatória para IA | Análise visual de peças, geração de copy e edição Gemini no VASS Creative Studio. |
-| `APP_URL` | Injetada automaticamente | URL público da instância em execução. |
+| `APP_URL` | Recomendada | URL público atribuído à instância em execução (`run.app` ou `workers.dev`). |
 | `HUGGINGFACE_API_KEY` | Opcional | Edição de imagens via Hugging Face Router (quota gratuita limitada). |
-| `CLOUDFLARE_ACCOUNT_ID` e `CLOUDFLARE_API_TOKEN` | Opcional | Edição via Cloudflare Workers AI (até 10.000 Neurons/dia gratuitos). |
+| `CLOUDFLARE_ACCOUNT_ID` e `CLOUDFLARE_API_TOKEN` | Opcional | Edição via Cloudflare Workers AI e deploy via Wrangler CLI. |
 | `NVIDIA_API_KEY` | Opcional | Verificação de estado NVIDIA NIM (apenas texto-para-imagem; bloqueado para edição com preservação). |
 | `APMIX_API_KEY` | Opcional | Gateway Apimix.ai (pago; bloqueado por omissão). |
 
@@ -40,14 +40,18 @@ Variáveis de servidor (configurar nos **Secrets / Environment Variables**, nunc
    npx tsx security-audit.test.ts
    ```
 3. Compilar conforme o alvo pretendido:
-   - **Modo Unificado (Node.js / AI Studio → `dist/`):** `npm run build`
-   - **Loja Pública Cloudflare (`dist-store/`):** `npm run build:store`
-   - **Painel Admin Cloudflare (`dist-admin/`):** `VITE_API_BASE_URL=https://vass-acessorios.pages.dev npm run build:admin`
-4. Arrancar o servidor Node.js de produção na porta `3000`:
+   - **Build Principal (`dist/` — Node.js / AI Studio & Cloudflare Worker):** `npm run build`
+   - **Build Exclusivo Loja Pública (`dist-store/`):** `npm run build:store`
+   - **Build Exclusivo Painel Admin (`dist-admin/`):** `VITE_API_BASE_URL=https://vass-acessorios.<seu-subdominio>.workers.dev npm run build:admin`
+4. Publicar no Cloudflare Workers (`workers.dev`):
+   ```bash
+   npm run build
+   npx wrangler deploy
+   ```
+   Ou via servidor Node.js na porta `3000` (AI Studio / self-hosted):
    ```bash
    NODE_ENV=production npm start
    ```
-   O comando `npm start` executa `node server.ts` (suportado nativamente em Node 22 com strip-types). Para Cloudflare Pages, o backend `/api/*` é servido automaticamente via `functions/api/[[path]].ts`.
 
 ## 4. Deploy das Regras do Firebase
 
