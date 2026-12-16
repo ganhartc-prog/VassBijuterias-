@@ -47,6 +47,7 @@ import {
   isDynamicImportError,
   markControlledReloadAttempt,
   retryDynamicImport,
+  validateLazyModule,
 } from './src/utils/lazyImport.ts';
 
 async function runSecurityAuditTests(): Promise<void> {
@@ -586,6 +587,29 @@ async function runSecurityAuditTests(): Promise<void> {
     );
     assert.deepEqual(recoveredModule, { ok: true });
     assert.equal(flakyCalls, 2);
+
+    // Garantia contra Cannot read properties of undefined (reading 'default')
+    assert.throws(() => validateLazyModule(undefined, 'BoutiquePage'), /ChunkLoadError|inválido/);
+    assert.throws(() => validateLazyModule({}, 'BoutiquePage'), /ChunkLoadError|inválido/);
+    assert.throws(
+      () => validateLazyModule({ default: undefined }, 'BoutiquePage'),
+      /ChunkLoadError|inválido/,
+    );
+    const ValidComp = () => null;
+    assert.equal(validateLazyModule({ default: ValidComp }, 'BoutiquePage').default, ValidComp);
+    await assert.rejects(
+      () => retryDynamicImport(async () => undefined as unknown as { default: unknown }, 1, 5, 'BoutiquePage'),
+      /indefinido/,
+    );
+    assert.equal(
+      isDynamicImportError(new TypeError("Cannot read properties of undefined (reading 'default')")),
+      true,
+    );
+    const mainTsxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf-8');
+    assert.ok(
+      !/vite:preloadError[\s\S]{0,160}preventDefault\s*\(/.test(mainTsxSrc),
+      'src/main.tsx não pode chamar event.preventDefault() em vite:preloadError (causaria undefined.default em React.lazy)',
+    );
 
     // 8. Integridade do Catálogo Real de Brincos (8 originais, 7 modelos, duplicado WA0001, 5 estilos, WebP)
     assert.equal(REAL_EARRING_PHOTOS.length, 8);

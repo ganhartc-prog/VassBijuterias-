@@ -299,3 +299,5 @@ export function AccountPage({ storeSettings }: { storeSettings?: StoreSettings |
     </div>
   );
 }
+
+export default AccountPage;

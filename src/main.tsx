@@ -2,12 +2,10 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
-import { attemptControlledChunkReload } from './utils/lazyImport';
 
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
-    event.preventDefault();
-    void attemptControlledChunkReload();
+    console.warn('[VASS Preload] Falha ao pré-carregar recurso dinâmico:', event.payload);
   });
 
   if (

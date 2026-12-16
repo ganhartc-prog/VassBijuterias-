@@ -26,33 +26,42 @@ import { clearControlledReloadAttempt, lazyWithRetry } from './utils/lazyImport'
 const LazyAdminPage =
   import.meta.env.VITE_APP_TARGET === 'store'
     ? null
-    : lazyWithRetry(() => import('./pages/AdminPage'));
+    : lazyWithRetry(() => import('./pages/AdminPage'), 'AdminPage');
 const LazyBoutiquePage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazyWithRetry(() => import('./pages/BoutiquePage').then((m) => ({ default: m.BoutiquePage })));
+    : lazyWithRetry(
+        () => import('./pages/BoutiquePage').then((m) => ({ default: m?.BoutiquePage })),
+        'BoutiquePage',
+      );
 const LazyProductDetailPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazyWithRetry(() =>
-        import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage })),
+    : lazyWithRetry(
+        () => import('./pages/ProductDetailPage').then((m) => ({ default: m?.ProductDetailPage })),
+        'ProductDetailPage',
       );
 const LazyAboutPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazyWithRetry(() =>
-        import('./pages/AboutContactPages').then((m) => ({ default: m.AboutPage })),
+    : lazyWithRetry(
+        () => import('./pages/AboutContactPages').then((m) => ({ default: m?.AboutPage })),
+        'AboutPage',
       );
 const LazyContactPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazyWithRetry(() =>
-        import('./pages/AboutContactPages').then((m) => ({ default: m.ContactPage })),
+    : lazyWithRetry(
+        () => import('./pages/AboutContactPages').then((m) => ({ default: m?.ContactPage })),
+        'ContactPage',
       );
 const LazyAccountPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazyWithRetry(() => import('./pages/AccountPage').then((m) => ({ default: m.AccountPage })));
+    : lazyWithRetry(
+        () => import('./pages/AccountPage').then((m) => ({ default: m?.AccountPage })),
+        'AccountPage',
+      );
 
 function AdminLoadingFallback() {
   return (

@@ -1073,3 +1073,5 @@ export function BoutiquePage({
     </div>
   );
 }
+
+export default BoutiquePage;

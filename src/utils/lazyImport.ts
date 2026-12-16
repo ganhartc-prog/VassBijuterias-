@@ -11,6 +11,8 @@ const DYNAMIC_IMPORT_ERROR_PATTERNS = [
   /loading css chunk [\w-]+ failed/i,
   /unable to preload css/i,
   /failed to load module script/i,
+  /cannot read properties of undefined \(reading 'default'\)/i,
+  /módulo dinâmico inválido/i,
 ];
 
 export function extractErrorMessage(error: unknown): string {
@@ -36,6 +38,34 @@ export function isDynamicImportError(error: unknown): boolean {
     return false;
   }
   return DYNAMIC_IMPORT_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+function createChunkLoadError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'ChunkLoadError';
+  return err;
+}
+
+export function validateLazyModule<T extends React.ComponentType<any>>(
+  mod: unknown,
+  chunkName?: string,
+): { default: T } {
+  const label = chunkName ? ` (${chunkName})` : '';
+  if (!mod || typeof mod !== 'object' || !('default' in mod)) {
+    throw createChunkLoadError(
+      `Módulo dinâmico inválido${label}: exportação default ausente ou indefinida.`,
+    );
+  }
+  const exported = (mod as { default?: unknown }).default;
+  const isValidComponent =
+    typeof exported === 'function' ||
+    (typeof exported === 'object' && exported !== null && '$$typeof' in exported);
+  if (!isValidComponent) {
+    throw createChunkLoadError(
+      `Módulo dinâmico inválido${label}: componente React inválido na propriedade default.`,
+    );
+  }
+  return mod as { default: T };
 }
 
 function resolveSessionStorage(storage?: Storage | null): Storage | null {
@@ -149,19 +179,35 @@ export async function retryDynamicImport<T>(
   factory: () => Promise<T>,
   retries = 1,
   retryDelayMs = 350,
+  chunkName?: string,
 ): Promise<T> {
+  const runOnce = async (): Promise<T> => {
+    const resolved = await factory();
+    if (resolved === undefined || resolved === null) {
+      throw createChunkLoadError(
+        `Módulo dinâmico inválido${chunkName ? ` (${chunkName})` : ''}: módulo devolveu valor indefinido.`,
+      );
+    }
+    return resolved;
+  };
+
   try {
-    return await factory();
+    return await runOnce();
   } catch (firstError) {
     if (!isDynamicImportError(firstError)) {
       throw firstError;
     }
 
+    console.warn(
+      `[VASS LazyImport] Falha ao carregar módulo${chunkName ? ` (${chunkName})` : ''}, a tentar novamente...`,
+      firstError,
+    );
+
     let lastError: unknown = firstError;
     for (let attempt = 0; attempt < retries; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       try {
-        return await factory();
+        return await runOnce();
       } catch (retryError) {
         lastError = retryError;
         if (!isDynamicImportError(retryError)) {
@@ -176,12 +222,24 @@ export async function retryDynamicImport<T>(
       return await new Promise<T>(() => {});
     }
 
+    console.error(
+      `[VASS LazyImport] Recuperação esgotada${chunkName ? ` (${chunkName})` : ''}:`,
+      lastError,
+    );
     throw lastError;
   }
 }
 
 export function lazyWithRetry<T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
+  chunkName?: string,
 ): React.LazyExoticComponent<T> {
-  return React.lazy(() => retryDynamicImport(factory));
+  return React.lazy(() =>
+    retryDynamicImport(
+      async () => validateLazyModule<T>(await factory(), chunkName),
+      1,
+      350,
+      chunkName,
+    ),
+  );
 }
