@@ -39,6 +39,15 @@ import {
   formatKz,
   isSafeMediaUrl,
 } from './src/utils/formatters.ts';
+import {
+  DYNAMIC_IMPORT_RELOAD_COOLDOWN_MS,
+  DYNAMIC_IMPORT_RELOAD_KEY,
+  canAttemptControlledReload,
+  clearControlledReloadAttempt,
+  isDynamicImportError,
+  markControlledReloadAttempt,
+  retryDynamicImport,
+} from './src/utils/lazyImport.ts';
 
 async function runSecurityAuditTests(): Promise<void> {
   // 1. Validação de IDs e prevenção de bypass de quantidade/stock no Checkout
@@ -288,7 +297,11 @@ async function runSecurityAuditTests(): Promise<void> {
 
     const viteConfigSrc = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf-8');
     assert.match(viteConfigSrc, /VitePWA/);
-    assert.match(viteConfigSrc, /navigateFallbackDenylist:.*\/admin/);
+    assert.match(viteConfigSrc, /navigateFallbackDenylist:[\s\S]*\/admin/);
+    assert.match(viteConfigSrc, /navigateFallbackDenylist:[\s\S]*\/assets/);
+    assert.match(viteConfigSrc, /skipWaiting:\s*true/);
+    assert.match(viteConfigSrc, /clientsClaim:\s*true/);
+    assert.match(viteConfigSrc, /cleanupOutdatedCaches:\s*true/);
     assert.match(viteConfigSrc, /handler:\s*'NetworkOnly'/);
 
     // 6. Servidor Express: Cabeçalhos HTTP, endurecimento /uploads e Rate Limiting 429
@@ -475,6 +488,104 @@ async function runSecurityAuditTests(): Promise<void> {
     assert.match(adminCfHeaders, /X-Robots-Tag:\s*noindex,\s*nofollow/);
     assert.match(adminCfHeaders, /Cache-Control:.*no-store/);
     assert.ok(!/pages\.dev/i.test(adminCfHeaders));
+
+    // 7b. Proteção contra SPA fallback devolver text/html para /assets/*.js em falta e cache SW/manifest
+    const missingAssetRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/assets/BoutiquePage-Cf4ZViju.js`),
+      { ASSETS: mockAssetsBinding },
+    );
+    assert.equal(missingAssetRes.status, 404);
+    assert.match(missingAssetRes.headers.get('content-type') || '', /text\/plain/);
+    assert.match(missingAssetRes.headers.get('cache-control') || '', /no-store/);
+
+    const realAssetMock = {
+      async fetch(req: Request | string): Promise<Response> {
+        const reqUrl = typeof req === 'string' ? req : req.url;
+        const pathname = new URL(reqUrl).pathname;
+        if (pathname === '/assets/BoutiquePage-Valid123.js') {
+          return new Response('export const BoutiquePage = () => null;', {
+            status: 200,
+            headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+          });
+        }
+        if (pathname === '/sw.js') {
+          return new Response('self.skipWaiting();', {
+            status: 200,
+            headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+          });
+        }
+        return mockAssetsBinding.fetch(req);
+      },
+    };
+
+    const validAssetRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/assets/BoutiquePage-Valid123.js`),
+      { ASSETS: realAssetMock },
+    );
+    assert.equal(validAssetRes.status, 200);
+    assert.match(validAssetRes.headers.get('content-type') || '', /text\/javascript/);
+    assert.match(validAssetRes.headers.get('cache-control') || '', /immutable/);
+
+    const swRes = await cloudflareWorker.fetch(new Request(`${sampleStoreOrigin}/sw.js`), {
+      ASSETS: realAssetMock,
+    });
+    assert.equal(swRes.status, 200);
+    assert.match(swRes.headers.get('cache-control') || '', /no-store/);
+
+    // 7c. Recuperação controlada de imports dinâmicos (sem loop infinito)
+    assert.equal(
+      isDynamicImportError(
+        new TypeError(
+          'Failed to fetch dynamically imported module: https://vassbijuterias.workers.dev/assets/BoutiquePage-Cf4ZViju.js',
+        ),
+      ),
+      true,
+    );
+    assert.equal(isDynamicImportError(new Error('Importing a module script failed.')), true);
+    assert.equal(isDynamicImportError(new Error('Erro de validação normal')), false);
+
+    const storageMap = new Map<string, string>();
+    const memoryStorage = {
+      get length() {
+        return storageMap.size;
+      },
+      clear: () => storageMap.clear(),
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      key: (idx: number) => Array.from(storageMap.keys())[idx] ?? null,
+      removeItem: (k: string) => {
+        storageMap.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+    } satisfies Storage;
+
+    const t0 = 1_700_000_000_000;
+    assert.equal(canAttemptControlledReload(t0, memoryStorage), true);
+    markControlledReloadAttempt(t0, memoryStorage);
+    assert.equal(memoryStorage.getItem(DYNAMIC_IMPORT_RELOAD_KEY), String(t0));
+    assert.equal(canAttemptControlledReload(t0 + 5_000, memoryStorage), false);
+    assert.equal(
+      canAttemptControlledReload(t0 + DYNAMIC_IMPORT_RELOAD_COOLDOWN_MS + 1, memoryStorage),
+      true,
+    );
+    clearControlledReloadAttempt(memoryStorage);
+    assert.equal(canAttemptControlledReload(t0 + 5_000, memoryStorage), true);
+
+    let flakyCalls = 0;
+    const recoveredModule = await retryDynamicImport(
+      async () => {
+        flakyCalls += 1;
+        if (flakyCalls === 1) {
+          throw new TypeError('Failed to fetch dynamically imported module: /assets/BoutiquePage.js');
+        }
+        return { ok: true };
+      },
+      1,
+      10,
+    );
+    assert.deepEqual(recoveredModule, { ok: true });
+    assert.equal(flakyCalls, 2);
 
     // 8. Integridade do Catálogo Real de Brincos (8 originais, 7 modelos, duplicado WA0001, 5 estilos, WebP)
     assert.equal(REAL_EARRING_PHOTOS.length, 8);

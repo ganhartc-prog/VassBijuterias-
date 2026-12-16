@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { pageTransition } from './animations/motionPresets';
 import { CartDrawer } from './components/CartDrawer';
@@ -21,31 +21,38 @@ import {
 } from './router/routes';
 import { AppErrorBoundary } from './security/ErrorBoundary';
 import type { AppRoute, CatalogCollectionTab, Product } from './types';
+import { clearControlledReloadAttempt, lazyWithRetry } from './utils/lazyImport';
 
 const LazyAdminPage =
   import.meta.env.VITE_APP_TARGET === 'store'
     ? null
-    : lazy(() => import('./pages/AdminPage'));
+    : lazyWithRetry(() => import('./pages/AdminPage'));
 const LazyBoutiquePage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazy(() => import('./pages/BoutiquePage').then((m) => ({ default: m.BoutiquePage })));
+    : lazyWithRetry(() => import('./pages/BoutiquePage').then((m) => ({ default: m.BoutiquePage })));
 const LazyProductDetailPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazy(() => import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage })));
+    : lazyWithRetry(() =>
+        import('./pages/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage })),
+      );
 const LazyAboutPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazy(() => import('./pages/AboutContactPages').then((m) => ({ default: m.AboutPage })));
+    : lazyWithRetry(() =>
+        import('./pages/AboutContactPages').then((m) => ({ default: m.AboutPage })),
+      );
 const LazyContactPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazy(() => import('./pages/AboutContactPages').then((m) => ({ default: m.ContactPage })));
+    : lazyWithRetry(() =>
+        import('./pages/AboutContactPages').then((m) => ({ default: m.ContactPage })),
+      );
 const LazyAccountPage =
   import.meta.env.VITE_APP_TARGET === 'admin'
     ? null
-    : lazy(() => import('./pages/AccountPage').then((m) => ({ default: m.AccountPage })));
+    : lazyWithRetry(() => import('./pages/AccountPage').then((m) => ({ default: m.AccountPage })));
 
 function AdminLoadingFallback() {
   return (
@@ -332,6 +339,13 @@ function BoutiqueAppRouter() {
 }
 
 export default function App() {
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      clearControlledReloadAttempt();
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   return (
     <AppErrorBoundary>
       <MotionConfig reducedMotion="user">

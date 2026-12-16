@@ -32,9 +32,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         selfDestroying: isAdminBuild,
-        includeAssets: isAdminBuild
-          ? ['icon.svg', 'apple-touch-icon.png']
-          : ['icon.svg', 'apple-touch-icon.png', 'offline.html'],
+        includeAssets: isAdminBuild ? ['icon.svg', 'apple-touch-icon.png'] : undefined,
         manifest: isAdminBuild
           ? false
           : {
@@ -75,11 +73,27 @@ export default defineConfig(() => {
         workbox: isAdminBuild
           ? undefined
           : {
-              globPatterns: ['**/*.{js,css,html,ico,svg,png,webmanifest}'],
+              globPatterns: [
+                'assets/*.{js,css}',
+                'index.html',
+                'icon.svg',
+                'apple-touch-icon.png',
+                'offline.html',
+              ],
+              globIgnores: ['**/AdminPage-*.js', '**/aistudio/**', '**/uploads/**'],
               maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
-              navigateFallback: '/index.html',
-              navigateFallbackDenylist: [/^\/api\//, /^\/admin/, /^\/uploads\//],
+              skipWaiting: true,
+              clientsClaim: true,
               cleanupOutdatedCaches: true,
+              navigateFallback: '/index.html',
+              navigateFallbackDenylist: [
+                /^\/api\//,
+                /^\/admin/,
+                /^\/uploads\//,
+                /^\/assets\//,
+                /^\/src\/assets\//,
+                /\/[^/]+\.[a-z0-9]+$/i,
+              ],
               runtimeCaching: [
                 {
                   urlPattern: ({url}) =>

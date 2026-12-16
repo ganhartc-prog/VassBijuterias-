@@ -355,6 +355,26 @@ async function handleStaticAssetRequest(request: Request, env: WorkerEnv): Promi
   const isAdminRoute =
     env.WORKER_MODE === 'admin' || pathname === '/admin' || pathname.startsWith('/admin/');
 
+  const lastSegment = pathname.split('/').pop() || '';
+  const hasFileExtension = /\.[a-z0-9]{1,12}$/i.test(lastSegment);
+  const isHtmlFile = /\.html?$/i.test(lastSegment);
+  const isAssetPath = pathname.startsWith('/assets/') || pathname.startsWith('/src/assets/');
+  const rawContentType = (assetResponse.headers.get('Content-Type') || '').toLowerCase();
+
+  // Proteção crítica: se o SPA fallback (not_found_handling) devolver HTML para um ficheiro JS/CSS/imagem em falta,
+  // retornar 404 real sem cache para nunca envenenar caches com MIME text/html sob URL .js.
+  if ((isAssetPath || (hasFileExtension && !isHtmlFile)) && rawContentType.includes('text/html')) {
+    return new Response('Recurso estático não encontrado.', {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow',
+      },
+    });
+  }
+
   const outHeaders = new Headers(assetResponse.headers);
   if (!outHeaders.has('X-Content-Type-Options')) {
     outHeaders.set('X-Content-Type-Options', 'nosniff');
@@ -369,12 +389,24 @@ async function handleStaticAssetRequest(request: Request, env: WorkerEnv): Promi
     outHeaders.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   }
 
+  if (pathname === '/sw.js' || pathname === '/manifest.webmanifest') {
+    outHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    outHeaders.set('Pragma', 'no-cache');
+  } else if (pathname.startsWith('/assets/') && assetResponse.ok) {
+    outHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+    if (pathname.endsWith('.js') || pathname.endsWith('.mjs')) {
+      outHeaders.set('Content-Type', 'text/javascript; charset=utf-8');
+    } else if (pathname.endsWith('.css')) {
+      outHeaders.set('Content-Type', 'text/css; charset=utf-8');
+    }
+  } else if (!isAdminRoute && (rawContentType.includes('text/html') || !hasFileExtension)) {
+    outHeaders.set('Cache-Control', 'public, max-age=0, must-revalidate');
+  }
+
   if (isAdminRoute) {
     outHeaders.set('X-Robots-Tag', 'noindex, nofollow');
     outHeaders.set('X-Frame-Options', 'DENY');
-    const contentType = outHeaders.get('Content-Type') || '';
-    const isHtmlOrRoute =
-      contentType.includes('text/html') || !pathname.split('/').pop()?.includes('.');
+    const isHtmlOrRoute = rawContentType.includes('text/html') || !lastSegment.includes('.');
     if (isHtmlOrRoute) {
       outHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       outHeaders.set('Pragma', 'no-cache');

@@ -396,7 +396,7 @@ async function runTests(): Promise<void> {
 
   // 10-12. Isolamento Rascunho -> Aprovação -> Publicação e Infraestrutura Partilhada
   const appCode = readProjectFile('src/App.tsx');
-  assert.match(appCode, /lazy\(\(\) => import\('\.\/pages\/AdminPage'\)\)/);
+  assert.match(appCode, /lazy(?:WithRetry)?\(\(\) => import\('\.\/pages\/AdminPage'\)\)/);
   assert.match(appCode, /function BoutiqueAppRouter/);
   assert.match(appCode, /resolveAdminRedirectPathname/);
 
