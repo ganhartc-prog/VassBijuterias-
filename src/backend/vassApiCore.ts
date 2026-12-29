@@ -1,7 +1,9 @@
+import { GEMINI_TEXT_PRIMARY_MODEL } from './aiProviders/geminiAdapter.ts';
 import {
-  analyzeJewelryWithGemini,
-  GEMINI_TEXT_PRIMARY_MODEL,
-} from './aiProviders/geminiAdapter.ts';
+  analyzeJewelryWithFallback,
+  editImageWithFallbackChain,
+  generateMarketingCopyWithFallback,
+} from './aiProviders/orchestrator.ts';
 import {
   enforceStudioQuotaGate,
   findAdapter,
@@ -11,6 +13,7 @@ import {
   writeAiUsageLogRest,
 } from './aiProviders/registry.ts';
 import {
+  ProviderExecutionError,
   redactSensitiveErrorMessage,
   resolveAdapterCapability,
   sanitizeProductAnalysis,
@@ -27,10 +30,7 @@ import {
   withResourceLocks,
   type FirestoreWriteOp,
 } from './firestoreRest.ts';
-import {
-  generateBoutiqueCampaignImage,
-  generateBoutiqueMarketingCopy,
-} from './geminiMarketing.ts';
+import { generateBoutiqueCampaignImage } from './geminiMarketing.ts';
 import {
   getAdminRecordByEmail,
   isAuthorizedAdminEmail,
@@ -1166,22 +1166,29 @@ export async function handleMarketingGenerateCopy(
         ? 'Preço sob confirmação'
         : priceAoaFormatted.slice(0, 40);
 
-    const copy = await generateBoutiqueMarketingCopy({
-      productName: productName.slice(0, 100),
-      categoryName: categoryName.slice(0, 60),
-      priceAoaFormatted: safePrice,
-      tone: typeof tone === 'string' ? tone.slice(0, 80) : 'Editorial luxuoso',
-    });
+    const copy = await generateMarketingCopyWithFallback(
+      {
+        productName: productName.slice(0, 100),
+        categoryName: categoryName.slice(0, 60),
+        priceAoaFormatted: safePrice,
+        tone: typeof tone === 'string' ? tone.slice(0, 80) : 'Editorial luxuoso',
+      },
+      {
+        idToken: user.idToken,
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      },
+    );
 
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: 'gemini',
+      providerId: copy.providerId,
       modelId: copy.modelUsed ?? GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       status: 'success',
       durationMs: Date.now() - startedAt,
       pricingMode: 'free_quota_limited',
-      note: `Copy gerada para "${productName.slice(0, 60)}" (${safePrice}).`,
+      note: `Copy gerada via ${copy.providerId} para "${productName.slice(0, 60)}" (${safePrice}).`,
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
@@ -1192,18 +1199,27 @@ export async function handleMarketingGenerateCopy(
         headline: copy.headline,
         caption: copy.caption,
         cta: copy.cta,
+        providerId: copy.providerId,
+        modelId: copy.modelUsed,
       },
     };
   } catch (error) {
     const message = redactSensitiveErrorMessage(
       error instanceof Error ? error.message : 'Falha ao gerar texto editorial.',
     );
+    const errProvider =
+      error instanceof ProviderExecutionError ? error.providerId : 'gemini';
+    const errModel =
+      error instanceof ProviderExecutionError ? error.modelId : GEMINI_TEXT_PRIMARY_MODEL;
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: 'gemini',
-      modelId: GEMINI_TEXT_PRIMARY_MODEL,
+      providerId: errProvider,
+      modelId: errModel,
       phase: 'copy',
-      status: 'error',
+      status:
+        error instanceof ProviderExecutionError && error.paymentRequired
+          ? 'blocked_cost_control'
+          : 'error',
       durationMs: Date.now() - startedAt,
       pricingMode: 'free_quota_limited',
       note: 'Erro ao gerar copy (/api/marketing/generate-copy).',
@@ -1211,7 +1227,13 @@ export async function handleMarketingGenerateCopy(
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
-    return { status: 502, data: { error: message } };
+    const status =
+      error instanceof ProviderExecutionError && error.statusCode
+        ? error.statusCode >= 500
+          ? 502
+          : error.statusCode
+        : 502;
+    return { status, data: { error: message } };
   }
 }
 
@@ -1387,8 +1409,9 @@ export async function handleStudioProvidersHealth(
   }
 
   const willCallExternalProvider = adapter.isVerifiedModel && adapter.isConfigured();
+  const shouldConsumeSlot = willCallExternalProvider && adapter.healthCheckConsumesMonthlySlot !== false;
 
-  if (willCallExternalProvider) {
+  if (shouldConsumeSlot) {
     const gate = await enforceStudioQuotaGate({
       idToken: user.idToken,
       providerId: adapter.providerId,
@@ -1499,23 +1522,30 @@ export async function handleStudioAnalyze(
       gate.quota.maxImageUploadMb * 1024 * 1024,
     );
 
-    const result = await analyzeJewelryWithGemini({
-      imageBase64: parsed.base64,
-      mimeType: parsed.mimeType,
-      sceneName,
-      sceneHint,
-      productNameHint: productNameHint || undefined,
-    });
+    const result = await analyzeJewelryWithFallback(
+      {
+        imageBase64: parsed.base64,
+        mimeType: parsed.mimeType,
+        sceneName,
+        sceneHint,
+        productNameHint: productNameHint || undefined,
+      },
+      {
+        idToken: user.idToken,
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      },
+    );
 
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: 'gemini',
+      providerId: result.analysis.providerId,
       modelId: result.analysis.modelId || GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'analyze',
       status: 'success',
       durationMs: result.durationMs,
       pricingMode: 'free_quota_limited',
-      note: `Fase A/B concluída (${result.analysis.jewelryType}) para cenário ${sceneName}.`,
+      note: `Fase A/B concluída via ${result.analysis.providerId} (${result.analysis.jewelryType}) para cenário ${sceneName}.`,
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
@@ -1523,14 +1553,21 @@ export async function handleStudioAnalyze(
     return { status: 200, data: result };
   } catch (error) {
     const msg = redactSensitiveErrorMessage(
-      error instanceof Error ? error.message : 'Erro ao analisar fotografia com Gemini.',
+      error instanceof Error ? error.message : 'Erro ao analisar fotografia com IA gratuita.',
     );
+    const errProvider =
+      error instanceof ProviderExecutionError ? error.providerId : 'gemini';
+    const errModel =
+      error instanceof ProviderExecutionError ? error.modelId : GEMINI_TEXT_PRIMARY_MODEL;
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: 'gemini',
-      modelId: GEMINI_TEXT_PRIMARY_MODEL,
+      providerId: errProvider,
+      modelId: errModel,
       phase: 'analyze',
-      status: 'error',
+      status:
+        error instanceof ProviderExecutionError && error.paymentRequired
+          ? 'blocked_cost_control'
+          : 'error',
       durationMs: Date.now() - startedAt,
       pricingMode: 'free_quota_limited',
       note: 'Falha na Fase A/B de análise visual.',
@@ -1538,7 +1575,13 @@ export async function handleStudioAnalyze(
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
-    return { status: 400, data: { error: msg } };
+    const status =
+      error instanceof ProviderExecutionError && error.statusCode
+        ? error.statusCode >= 500
+          ? 502
+          : error.statusCode
+        : 400;
+    return { status, data: { error: msg } };
   }
 }
 
@@ -1551,6 +1594,9 @@ export async function handleStudioEdit(
     providerId?: unknown;
     modelId?: unknown;
     imageDataUrl?: unknown;
+    maskDataUrl?: unknown;
+    denoisingStrength?: unknown;
+    autoFallback?: unknown;
     sceneName?: unknown;
     sceneHint?: unknown;
     artisticDirection?: unknown;
@@ -1558,9 +1604,17 @@ export async function handleStudioEdit(
     aspectRatio?: unknown;
   };
 
-  const providerId = sanitize(body.providerId, 40) as ImageProviderId;
+  const rawProviderId = sanitize(body.providerId, 40) || 'auto';
+  const isAutoChain = rawProviderId === 'auto';
+  const providerId = rawProviderId as ImageProviderId;
   const modelId = sanitize(body.modelId, 120);
+  const autoFallback = isAutoChain ? true : body.autoFallback !== false;
   const imageDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+  const maskDataUrl = typeof body.maskDataUrl === 'string' ? body.maskDataUrl.trim() : '';
+  const denoisingStrength =
+    typeof body.denoisingStrength === 'number' && Number.isFinite(body.denoisingStrength)
+      ? body.denoisingStrength
+      : undefined;
   const sceneName = sanitize(body.sceneName || 'Champagne Studio', 60);
   const sceneHint = sanitize(body.sceneHint || '', 260);
   const artisticDirection = sanitize(body.artisticDirection || '', 600);
@@ -1568,8 +1622,8 @@ export async function handleStudioEdit(
   const aspectRatio =
     rawRatio === '4:5' || rawRatio === '9:16' || rawRatio === '16:9' ? rawRatio : '1:1';
 
-  const adapter = findAdapter(providerId, modelId);
-  if (!adapter) {
+  const adapter = isAutoChain ? undefined : findAdapter(providerId, modelId);
+  if (!isAutoChain && !adapter) {
     return { status: 404, data: { error: 'Provider ou modelo de edição não encontrado.' } };
   }
 
@@ -1581,93 +1635,95 @@ export async function handleStudioEdit(
       return { status: 503, data: { error: formatSafeErrorDetail(err) } };
     }
 
-    const capability = resolveAdapterCapability(
-      adapter,
-      preQuota.allowPaidProviders,
-      false,
-    );
+    if (adapter) {
+      const capability = resolveAdapterCapability(adapter, preQuota.allowPaidProviders, false);
 
-    if (capability.availability === 'unverified_model') {
-      return {
-        status: 400,
-        data: {
-          error: `O modelo ${adapter.modelLabel} ainda não está verificado em produção e não simula resultados.`,
-        },
-      };
+      if (capability.availability === 'unverified_model') {
+        return {
+          status: 400,
+          data: {
+            error: `O modelo ${adapter.modelLabel} ainda não está verificado em produção e não simula resultados.`,
+          },
+        };
+      }
+
+      if ((adapter.modality && adapter.modality !== 'image_edit') || capability.availability === 'unsupported_editing') {
+        return {
+          status: 400,
+          data: {
+            error: `${adapter.modelLabel} executa apenas texto/visão e não suporta edição de imagem preservando a peça original.`,
+          },
+        };
+      }
+
+      if (capability.availability === 'paid_locked') {
+        await writeAiUsageLogRest({
+          idToken: user.idToken,
+          providerId: adapter.providerId,
+          modelId: adapter.modelId,
+          phase: 'edit',
+          status: 'blocked_cost_control',
+          durationMs: Date.now() - startedAt,
+          pricingMode: adapter.pricingMode,
+          note: 'Bloqueado — sem plano pago (allowPaidProviders=false).',
+          errorMessage: 'Provider pago não autorizado pela proprietária.',
+          performedByUid: user.uid,
+          performedByEmail: user.email,
+        });
+        return {
+          status: 402,
+          data: {
+            error: `${adapter.modelLabel}: Bloqueado — sem plano pago. Nenhuma chamada paga foi efetuada.`,
+          },
+        };
+      }
+
+      if (capability.availability === 'quota_exhausted' && adapter.quotaBlockedReason) {
+        const reason = adapter.quotaBlockedReason;
+        await writeAiUsageLogRest({
+          idToken: user.idToken,
+          providerId: adapter.providerId,
+          modelId: adapter.modelId,
+          phase: 'edit',
+          status: 'blocked_cost_control',
+          durationMs: Date.now() - startedAt,
+          pricingMode: adapter.pricingMode,
+          note: reason,
+          errorMessage: reason,
+          performedByUid: user.uid,
+          performedByEmail: user.email,
+        });
+        return {
+          status: 429,
+          data: { error: reason },
+        };
+      }
+
+      if (capability.availability === 'missing_key' && !autoFallback) {
+        return {
+          status: 400,
+          data: {
+            error: `Chave de API / binding não configurado no servidor para ${adapter.providerLabel}.`,
+          },
+        };
+      }
     }
 
-    if (capability.availability === 'unsupported_editing') {
-      return {
-        status: 400,
-        data: {
-          error: `${adapter.modelLabel} é um modelo apenas de texto-para-imagem e não suporta edição preservando a peça original.`,
-        },
-      };
-    }
+    const maxBytesLimit = adapter
+      ? Math.min(adapter.maxImageSizeBytes, preQuota.maxImageUploadMb * 1024 * 1024)
+      : preQuota.maxImageUploadMb * 1024 * 1024;
 
-    if (capability.availability === 'paid_locked') {
-      await writeAiUsageLogRest({
-        idToken: user.idToken,
-        providerId: adapter.providerId,
-        modelId: adapter.modelId,
-        phase: 'edit',
-        status: 'blocked_cost_control',
-        durationMs: Date.now() - startedAt,
-        pricingMode: adapter.pricingMode,
-        note: 'Bloqueado — sem plano pago (allowPaidProviders=false).',
-        errorMessage: 'Provider pago não autorizado pela proprietária.',
-        performedByUid: user.uid,
-        performedByEmail: user.email,
-      });
-      return {
-        status: 402,
-        data: {
-          error: `${adapter.modelLabel}: Bloqueado — sem plano pago. Nenhuma chamada paga foi efetuada.`,
-        },
-      };
-    }
-
-    if (capability.availability === 'quota_exhausted' && adapter.quotaBlockedReason) {
-      const reason = adapter.quotaBlockedReason;
-      await writeAiUsageLogRest({
-        idToken: user.idToken,
-        providerId: adapter.providerId,
-        modelId: adapter.modelId,
-        phase: 'edit',
-        status: 'blocked_cost_control',
-        durationMs: Date.now() - startedAt,
-        pricingMode: adapter.pricingMode,
-        note: reason,
-        errorMessage: reason,
-        performedByUid: user.uid,
-        performedByEmail: user.email,
-      });
-      return {
-        status: 429,
-        data: { error: reason },
-      };
-    }
-
-    if (capability.availability === 'missing_key') {
-      return {
-        status: 400,
-        data: {
-          error: `Chave de API / binding não configurado no servidor para ${adapter.providerLabel}.`,
-        },
-      };
-    }
-
-    const parsed = parseValidatedImageDataUrl(
-      imageDataUrl,
-      Math.min(adapter.maxImageSizeBytes, preQuota.maxImageUploadMb * 1024 * 1024),
-    );
+    const parsed = parseValidatedImageDataUrl(imageDataUrl, maxBytesLimit);
+    const parsedMask = maskDataUrl
+      ? parseValidatedImageDataUrl(maskDataUrl, maxBytesLimit)
+      : undefined;
 
     const gate = await enforceStudioQuotaGate({
       idToken: user.idToken,
-      providerId: adapter.providerId,
-      modelId: adapter.modelId,
+      providerId: adapter?.providerId ?? 'bria',
+      modelId: adapter?.modelId ?? 'free-edit-chain',
       phase: 'edit',
-      pricingMode: adapter.pricingMode,
+      pricingMode: adapter?.pricingMode ?? 'free_quota_limited',
       performedByUid: user.uid,
       performedByEmail: user.email,
       startedAt,
@@ -1682,25 +1738,42 @@ export async function handleStudioEdit(
 
     const safeAnalysis = sanitizeProductAnalysis(body.analysis);
 
-    const editResult = await adapter.editImage({
-      imageBase64: parsed.base64,
-      mimeType: parsed.mimeType,
-      sceneName,
-      sceneHint,
-      artisticDirection,
-      analysis: safeAnalysis,
-      aspectRatio,
-    });
+    const editResult = await editImageWithFallbackChain(
+      {
+        startFrom: isAutoChain
+          ? 'auto'
+          : { providerId: adapter!.providerId, modelId: adapter!.modelId },
+        autoFallback,
+        allowPaidProviders: preQuota.allowPaidProviders,
+        maxUploadBytes: maxBytesLimit,
+        editRequest: {
+          imageBase64: parsed.base64,
+          mimeType: parsed.mimeType,
+          sceneName,
+          sceneHint,
+          artisticDirection,
+          analysis: safeAnalysis,
+          aspectRatio,
+          maskBase64: parsedMask?.base64,
+          denoisingStrength,
+        },
+      },
+      {
+        idToken: user.idToken,
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      },
+    );
 
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: adapter.providerId,
-      modelId: adapter.modelId,
+      providerId: editResult.providerId,
+      modelId: editResult.modelId,
       phase: 'edit',
       status: 'success',
       durationMs: editResult.durationMs,
-      pricingMode: adapter.pricingMode,
-      note: `Fase C executada em cenário ${sceneName}.`,
+      pricingMode: adapter?.pricingMode ?? 'free_quota_limited',
+      note: `Fase C executada via ${editResult.providerId} em cenário ${sceneName}.`,
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
@@ -1710,21 +1783,38 @@ export async function handleStudioEdit(
     const msg = redactSensitiveErrorMessage(
       error instanceof Error ? error.message : 'Erro na edição de imagem.',
     );
+    const errProvider =
+      error instanceof ProviderExecutionError
+        ? error.providerId
+        : (adapter?.providerId ?? 'bria');
+    const errModel =
+      error instanceof ProviderExecutionError
+        ? error.modelId
+        : (adapter?.modelId ?? 'free-edit-chain');
     await writeAiUsageLogRest({
       idToken: user.idToken,
-      providerId: adapter.providerId,
-      modelId: adapter.modelId,
+      providerId: errProvider,
+      modelId: errModel,
       phase: 'edit',
-      status: 'error',
+      status:
+        error instanceof ProviderExecutionError && error.paymentRequired
+          ? 'blocked_cost_control'
+          : 'error',
       durationMs: Date.now() - startedAt,
-      pricingMode: adapter.pricingMode,
+      pricingMode: adapter?.pricingMode ?? 'free_quota_limited',
       note: `Erro durante Fase C (${sceneName}).`,
       errorMessage: msg,
       performedByUid: user.uid,
       performedByEmail: user.email,
     });
     const httpStatus =
-      msg.includes('PERMISSION_DENIED') || msg.includes('RESOURCE_EXHAUSTED') ? 402 : 502;
+      error instanceof ProviderExecutionError && error.statusCode
+        ? error.statusCode >= 500
+          ? 502
+          : error.statusCode
+        : msg.includes('PERMISSION_DENIED') || msg.includes('RESOURCE_EXHAUSTED')
+          ? 402
+          : 502;
     return { status: httpStatus, data: { error: msg } };
   }
 }

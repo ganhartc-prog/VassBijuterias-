@@ -30,6 +30,12 @@ export interface WorkerEnv {
   AI?: CloudflareAiBinding;
   WORKER_MODE?: string;
   GEMINI_API_KEY?: string;
+  ZAI_API_KEY?: string;
+  GROQ_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  BRIA_API_TOKEN?: string;
+  CLIPDROP_API_KEY?: string;
+  AIHORDE_API_KEY?: string;
   NVIDIA_API_KEY?: string;
   APMIX_API_KEY?: string;
   HUGGINGFACE_API_KEY?: string;
@@ -146,6 +152,12 @@ function syncEdgeEnvToProcessEnv(env: WorkerEnv): void {
   if (typeof process !== 'undefined' && process.env) {
     const keys: Array<keyof WorkerEnv> = [
       'GEMINI_API_KEY',
+      'ZAI_API_KEY',
+      'GROQ_API_KEY',
+      'OPENROUTER_API_KEY',
+      'BRIA_API_TOKEN',
+      'CLIPDROP_API_KEY',
+      'AIHORDE_API_KEY',
       'NVIDIA_API_KEY',
       'APMIX_API_KEY',
       'HUGGINGFACE_API_KEY',

@@ -32,10 +32,18 @@ export type CampaignFormat =
 
 export type ImageProviderId =
   | 'gemini'
+  | 'zai'
+  | 'groq'
+  | 'openrouter'
+  | 'bria'
+  | 'clipdrop'
+  | 'aihorde'
   | 'nvidia'
   | 'apimix'
   | 'huggingface'
   | 'cloudflare';
+
+export type ProviderModality = 'image_edit' | 'vision' | 'text' | 'vision_and_text';
 
 export type ProviderPricingMode =
   | 'free_tier'
@@ -48,6 +56,7 @@ export type ProviderAvailability =
   | 'missing_key'
   | 'paid_locked'
   | 'quota_exhausted'
+  | 'pending'
   | 'unsupported_editing'
   | 'unverified_model';
 
@@ -56,6 +65,7 @@ export interface ImageProviderCapability {
   providerLabel: string;
   modelId: string;
   modelLabel: string;
+  modality?: ProviderModality;
   supportsImageInput: boolean;
   supportsImageEditing: boolean;
   supportsMask: boolean;
@@ -66,6 +76,11 @@ export interface ImageProviderCapability {
   availability: ProviderAvailability;
   envConfigured: boolean;
   verifiedStatusNote: string;
+  dailyLimit?: number;
+  dailyUsed?: number;
+  dailyScope?: string;
+  finiteCreditsWarning?: string;
+  licenseNote?: string;
 }
 
 export interface AiProductAnalysis {

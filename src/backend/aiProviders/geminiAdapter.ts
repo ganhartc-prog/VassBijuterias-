@@ -316,3 +316,73 @@ export const GEMINI_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
     verifiedStatusNote: 'Modelo oficial de alta definição (1K–4K) para edição multimodal; requer chave paga autorizada.',
   }),
 ];
+
+export const GEMINI_TEXT_VISION_ADAPTER: ImageProviderAdapter = {
+  providerId: 'gemini',
+  providerLabel: 'Google Gemini (Visão & Copy)',
+  modelId: GEMINI_TEXT_PRIMARY_MODEL,
+  modelLabel: 'Gemini 3.5 Flash-Lite (Fallback 2.5 Flash-Lite)',
+  modality: 'vision_and_text',
+  supportsImageInput: true,
+  supportsImageEditing: false,
+  supportsMask: false,
+  supportsMultipleReferences: false,
+  maxImageSizeBytes: 6 * 1024 * 1024,
+  pricingMode: 'free_tier',
+  pricingNote: 'Free tier gratuito (1º na cadeia de Visão & Copy antes de Z.ai -> Groq -> OpenRouter).',
+  verifiedStatusNote:
+    'Modelo principal gratuito para Fases A/B (Visão) e Copy; alterna para gemini-2.5-flash-lite ou Z.ai em 404/429/503.',
+  dailyLimit: 250,
+  dailyScope: 'gemini:text_vision',
+  healthCheckConsumesMonthlySlot: true,
+  isConfigured: isGeminiConfigured,
+  isVerifiedModel: true,
+  async editImage(): Promise<EditImageResult> {
+    throw new Error('gemini-3.5-flash-lite executa apenas análise visual e copy editorial.');
+  },
+  async healthCheck(): Promise<HealthCheckResult> {
+    const startedAt = Date.now();
+    if (!isGeminiConfigured()) {
+      return {
+        ok: false,
+        providerId: 'gemini',
+        modelId: GEMINI_TEXT_PRIMARY_MODEL,
+        configured: false,
+        durationMs: Date.now() - startedAt,
+        message: 'GEMINI_API_KEY não configurada no servidor.',
+      };
+    }
+    try {
+      const ai = getGeminiClient();
+      const { modelUsed, usedFallback } = await generateGeminiWithFreeFallback((modelId) =>
+        withAiTimeout(
+          ai.models.generateContent({
+            model: modelId,
+            contents: 'Responde apenas OK.',
+          }),
+        ),
+      );
+      return {
+        ok: true,
+        providerId: 'gemini',
+        modelId: GEMINI_TEXT_PRIMARY_MODEL,
+        configured: true,
+        statusCode: 200,
+        durationMs: Date.now() - startedAt,
+        message: usedFallback
+          ? `Ligação Gemini texto/visão ativa via fallback gratuito ${modelUsed}.`
+          : `Ligação Gemini texto/visão ativa (${modelUsed}).`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        providerId: 'gemini',
+        modelId: GEMINI_TEXT_PRIMARY_MODEL,
+        configured: true,
+        durationMs: Date.now() - startedAt,
+        message: redactSensitiveErrorMessage(err),
+      };
+    }
+  },
+};
+

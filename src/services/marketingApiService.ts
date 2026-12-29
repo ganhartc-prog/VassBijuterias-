@@ -179,7 +179,7 @@ export async function analyzeProductPhotoStudio(params: {
 }
 
 export async function editProductPhotoStudio(params: {
-  providerId: ImageProviderId;
+  providerId: ImageProviderId | 'auto';
   modelId: string;
   imageDataUrl: string;
   sceneName: string;
@@ -187,6 +187,7 @@ export async function editProductPhotoStudio(params: {
   artisticDirection: string;
   analysis?: AiProductAnalysis | null;
   aspectRatio?: '1:1' | '4:5' | '9:16' | '16:9';
+  autoFallback?: boolean;
 }): Promise<{
   dataUrl: string;
   mimeType: string;
@@ -194,6 +195,7 @@ export async function editProductPhotoStudio(params: {
   modelId: string;
   durationMs: number;
   note: string;
+  fallbackUsed?: boolean;
 }> {
   const headers = await getBearerHeader();
   const res = await fetch(getApiUrl('/api/studio/edit'), {
@@ -208,6 +210,7 @@ export async function editProductPhotoStudio(params: {
     modelId?: string;
     durationMs?: number;
     note?: string;
+    fallbackUsed?: boolean;
     error?: string;
   }>(res, 'POST /api/studio/edit');
   if (!res.ok || !data.dataUrl) {
@@ -216,10 +219,11 @@ export async function editProductPhotoStudio(params: {
   return {
     dataUrl: data.dataUrl,
     mimeType: data.mimeType ?? 'image/png',
-    providerId: data.providerId ?? params.providerId,
+    providerId: data.providerId ?? (params.providerId === 'auto' ? 'bria' : params.providerId),
     modelId: data.modelId ?? params.modelId,
     durationMs: data.durationMs ?? 0,
     note: data.note ?? '',
+    fallbackUsed: data.fallbackUsed,
   };
 }
 
@@ -228,7 +232,13 @@ export async function requestMarketingCopy(params: {
   categoryName: string;
   priceAoaFormatted: string;
   tone: string;
-}): Promise<{ headline: string; caption: string; cta: string }> {
+}): Promise<{
+  headline: string;
+  caption: string;
+  cta: string;
+  providerId?: ImageProviderId;
+  modelId?: string;
+}> {
   const headers = await getBearerHeader();
   const response = await fetch(getApiUrl('/api/marketing/generate-copy'), {
     method: 'POST',
@@ -239,6 +249,8 @@ export async function requestMarketingCopy(params: {
     headline?: string;
     caption?: string;
     cta?: string;
+    providerId?: ImageProviderId;
+    modelId?: string;
     error?: string;
   }>(response, 'POST /api/marketing/generate-copy');
   if (!response.ok || !data.headline || !data.caption) {
@@ -248,6 +260,8 @@ export async function requestMarketingCopy(params: {
     headline: data.headline,
     caption: data.caption,
     cta: data.cta ?? 'Encomendar via WhatsApp',
+    providerId: data.providerId,
+    modelId: data.modelId,
   };
 }
 

@@ -272,7 +272,22 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "providerId": { "type": "string", "enum": ["gemini", "nvidia", "apimix", "huggingface", "cloudflare"] },
+        "providerId": {
+          "type": "string",
+          "enum": [
+            "gemini",
+            "zai",
+            "groq",
+            "openrouter",
+            "bria",
+            "clipdrop",
+            "aihorde",
+            "nvidia",
+            "apimix",
+            "huggingface",
+            "cloudflare"
+          ]
+        },
         "modelId": { "type": "string", "maxLength": 120 },
         "phase": { "type": "string", "enum": ["analyze", "edit", "health_check", "copy"] },
         "status": { "type": "string", "enum": ["success", "blocked_cost_control", "error"] },

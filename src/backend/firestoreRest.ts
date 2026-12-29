@@ -136,10 +136,12 @@ export function formatSafeErrorDetail(err: unknown, fallbackStatus?: number): st
   const redact = (value: string): string =>
     value
       .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/gsk_[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/sk-or-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
       .replace(/sk-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
       .replace(/nvapi-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
       .replace(/hf_[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
-      .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED]')
+      .replace(/(?:Bearer|api_token|x-api-key|apikey)[:=\s]+[A-Za-z0-9._-]{10,}/gi, '[REDACTED_CREDENTIAL]')
       .slice(0, 320);
 
   if (typeof err === 'string') {

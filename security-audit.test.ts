@@ -31,18 +31,60 @@ import {
   isGeminiRetryableFreeFallbackError,
 } from './src/backend/aiProviders/geminiAdapter.ts';
 import {
+  ALL_IMAGE_ADAPTERS,
   countMonthlyUsageFromLogs,
   enforceStudioQuotaGate,
+  findAdapter,
+  getCurrentUtcDateKey,
   getCurrentUtcMonthKey,
   getMonthlyUsageCount,
   getStudioUsageDocPath,
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
+  reserveDailyProviderSlot,
   reserveMonthlyUsageSlot,
+  sanitizeDailyBucketKey,
   writeAiUsageLogRest,
 } from './src/backend/aiProviders/registry.ts';
 import {
+  analyzeJewelryWithFallback,
+  COPY_FALLBACK_ORDER,
+  EDIT_FREE_FALLBACK_CHAIN,
+  editImageWithFallbackChain,
+  generateMarketingCopyWithFallback,
+  VISION_FALLBACK_ORDER,
+} from './src/backend/aiProviders/orchestrator.ts';
+import {
+  assertZaiAllowedModel,
+  ZAI_DAILY_LIMIT_PER_MODEL,
+  ZAI_TEXT_MODEL,
+  ZAI_VISION_MODEL,
+} from './src/backend/aiProviders/zaiAdapter.ts';
+import {
+  assertGroqAllowedModel,
+  GROQ_DAILY_LIMIT_PER_MODEL,
+  GROQ_TEXT_MODEL,
+  GROQ_VISION_MODEL,
+} from './src/backend/aiProviders/groqAdapter.ts';
+import {
+  assertOpenRouterAllowedFreeModel,
+  OPENROUTER_DAILY_LIMIT,
+  OPENROUTER_TEXT_PRIMARY_MODEL,
+  OPENROUTER_VISION_PRIMARY_MODEL,
+} from './src/backend/aiProviders/openrouterAdapter.ts';
+import { BRIA_DAILY_LIMIT, BRIA_MODEL_ID, stripDataUrlPrefixToRawBase64 } from './src/backend/aiProviders/briaAdapter.ts';
+import { CLIPDROP_DAILY_LIMIT, CLIPDROP_MODEL_ID } from './src/backend/aiProviders/clipdropAdapter.ts';
+import {
+  AIHORDE_COMMERCIAL_MODELS,
+  AIHORDE_DAILY_LIMIT,
+  AIHORDE_INPAINTING_MODEL,
+  AIHORDE_SDXL_MODEL,
+  assertAiHordeAllowedModel,
+  clampAiHordeDenoisingStrength,
+} from './src/backend/aiProviders/aihordeAdapter.ts';
+import {
   buildCombinedEditPrompt,
+  ProviderExecutionError,
   redactSensitiveErrorMessage,
   resolveAdapterCapability,
   sanitizeProductAnalysis,
@@ -1741,6 +1783,363 @@ async function runSecurityAuditTests(): Promise<void> {
       return hits;
     };
     assert.deepEqual(scanSrcForHydrogen(path.join(process.cwd(), 'src')), [], 'Não deve restar gemini-4-hydrogen em src/');
+
+    // 15. Novos 6 provedores gratuitos: allowlists, tetos diários, saúde 0-créditos, Bria 402 -> fallback gratuito e cadeias de fallback
+    // 15a. Allowlist estrita Z.ai (só glm-4.6v-flash e glm-4.7-flash), Groq (só qwen3.8-27b e gpt-oss-120b) e OpenRouter (só IDs concretos :free)
+    assert.equal(assertZaiAllowedModel(ZAI_VISION_MODEL), 'glm-4.6v-flash');
+    assert.equal(assertZaiAllowedModel(ZAI_TEXT_MODEL), 'glm-4.7-flash');
+    assert.throws(() => assertZaiAllowedModel('glm-4-plus'), /allowlist gratuita/);
+
+    assert.equal(assertGroqAllowedModel(GROQ_VISION_MODEL), 'qwen/qwen3.8-27b');
+    assert.equal(assertGroqAllowedModel(GROQ_TEXT_MODEL), 'openai/gpt-oss-120b');
+    assert.throws(() => assertGroqAllowedModel('llama-3.3-70b-versatile'), /allowlist gratuita/);
+
+    assert.equal(assertOpenRouterAllowedFreeModel(OPENROUTER_VISION_PRIMARY_MODEL), 'google/gemma-4-31b-it:free');
+    assert.equal(assertOpenRouterAllowedFreeModel(OPENROUTER_TEXT_PRIMARY_MODEL), 'nvidia/nemotron-3-ultra-550b-a55b:free');
+    assert.throws(() => assertOpenRouterAllowedFreeModel('openrouter/auto'), /proibido openrouter\/auto/);
+    assert.throws(() => assertOpenRouterAllowedFreeModel('openrouter/free'), /proibido openrouter\/auto/);
+    assert.throws(() => assertOpenRouterAllowedFreeModel('openai/gpt-4o'), /modelos pagos/);
+
+    // 15b. AI Horde: apenas modelos comerciais Open RAIL-M/RAIL++-M + clamping denoising 0.15-0.35
+    assert.equal(assertAiHordeAllowedModel(AIHORDE_INPAINTING_MODEL), 'stable_diffusion_inpainting');
+    assert.equal(assertAiHordeAllowedModel(AIHORDE_SDXL_MODEL), 'SDXL 1.0');
+    assert.match(AIHORDE_COMMERCIAL_MODELS[AIHORDE_INPAINTING_MODEL].license, /Open RAIL-M/);
+    assert.match(AIHORDE_COMMERCIAL_MODELS[AIHORDE_SDXL_MODEL].license, /Open RAIL\+\+-M/);
+    assert.throws(() => assertAiHordeAllowedModel('noncommercial_anime_v1'), /licença comercial aberta/);
+    assert.equal(clampAiHordeDenoisingStrength(undefined), 0.25);
+    assert.equal(clampAiHordeDenoisingStrength(0.05), 0.15);
+    assert.equal(clampAiHordeDenoisingStrength(0.85), 0.35);
+    assert.equal(clampAiHordeDenoisingStrength(0.28), 0.28);
+
+    // 15c. Redacção segura de segredos novos (gsk_, sk-or-, api_token, x-api-key, apikey)
+    const redactedSecrets = redactSensitiveErrorMessage(
+      'Erro gsk_secretTokenAbc123456 sk-or-v1-secretTokenAbc123456 api_token=mybriaSecretToken999 x-api-key: clipSecret987654 apikey=hordeKey123456',
+    );
+    assert.ok(!redactedSecrets.includes('gsk_secretTokenAbc123456'));
+    assert.ok(!redactedSecrets.includes('sk-or-v1-secretTokenAbc123456'));
+    assert.ok(!redactedSecrets.includes('mybriaSecretToken999'));
+    assert.ok(!redactedSecrets.includes('clipSecret987654'));
+    assert.ok(!redactedSecrets.includes('hordeKey123456'));
+
+    // 15d. Estado 'missing_key' quando secrets ausentes (Groq, OpenRouter, Clipdrop) e saúde 0-créditos em Bria/Clipdrop
+    const savedProviderEnv = {
+      ZAI_API_KEY: process.env.ZAI_API_KEY,
+      AIHORDE_API_KEY: process.env.AIHORDE_API_KEY,
+      BRIA_API_TOKEN: process.env.BRIA_API_TOKEN,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+      CLIPDROP_API_KEY: process.env.CLIPDROP_API_KEY,
+      HUGGINGFACE_API_KEY: process.env.HUGGINGFACE_API_KEY,
+    };
+    const originalFetchStudio = globalThis.fetch;
+    try {
+      delete process.env.GROQ_API_KEY;
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.CLIPDROP_API_KEY;
+      process.env.BRIA_API_TOKEN = 'bria_test_token_valid_length_1234';
+
+      const groqCap = resolveAdapterCapability(findAdapter('groq', GROQ_VISION_MODEL)!, false, false);
+      const orCap = resolveAdapterCapability(findAdapter('openrouter', OPENROUTER_TEXT_PRIMARY_MODEL)!, false, false);
+      const clipCap = resolveAdapterCapability(findAdapter('clipdrop', CLIPDROP_MODEL_ID)!, false, false);
+      assert.equal(groqCap.availability, 'missing_key');
+      assert.equal(orCap.availability, 'missing_key');
+      assert.equal(clipCap.availability, 'missing_key');
+      assert.equal(ZAI_DAILY_LIMIT_PER_MODEL, 100);
+      assert.equal(GROQ_DAILY_LIMIT_PER_MODEL, 100);
+      assert.equal(OPENROUTER_DAILY_LIMIT, 50);
+      assert.equal(BRIA_DAILY_LIMIT, 5);
+      assert.equal(CLIPDROP_DAILY_LIMIT, 5);
+      assert.equal(AIHORDE_DAILY_LIMIT, 40);
+
+      // Bria e Clipdrop healthCheck NÃO fazem chamadas HTTP de inferência (0 créditos finitos gastos)
+      let healthNetworkCalls = 0;
+      globalThis.fetch = (async () => {
+        healthNetworkCalls += 1;
+        throw new Error('healthCheck de Bria/Clipdrop não deve consumir endpoint de geração');
+      }) as typeof fetch;
+
+      const briaHealth = await handleStudioProvidersHealth(
+        { uid: 'admin-1', email: 'rotaao.inc@gmail.com', emailVerified: true, idToken: 'fake-tok' },
+        { providerId: 'bria', modelId: BRIA_MODEL_ID },
+        { writeLog: async () => {} },
+      );
+      assert.equal(briaHealth.status, 200);
+      assert.equal((briaHealth.data as { ok: boolean; message: string }).ok, true);
+      assert.match((briaHealth.data as { message: string }).message, /0 créditos consumidos/);
+      assert.equal(healthNetworkCalls, 0);
+
+      assert.equal(
+        stripDataUrlPrefixToRawBase64('data:image/png;base64,iVBORw0KGgo='),
+        'iVBORw0KGgo=',
+        'Bria deve receber base64 cru sem prefixo data:image/',
+      );
+
+      // 15e. Cadeia de fallback Visão e Copy: Gemini -> Z.ai -> Groq -> OpenRouter (pula ausentes, 429, 402 e 5xx; nunca para pagos)
+      assert.deepEqual(VISION_FALLBACK_ORDER, ['gemini', 'zai', 'groq', 'openrouter']);
+      assert.deepEqual(COPY_FALLBACK_ORDER, ['gemini', 'zai', 'groq', 'openrouter']);
+
+      const visionLogCalls: string[] = [];
+      const visionFallbackRes = await analyzeJewelryWithFallback(
+        { imageBase64: 'iVBOR', mimeType: 'image/png', sceneName: 'Champagne Studio', sceneHint: 'studio' },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          writeLog: async (entry) => {
+            visionLogCalls.push(`${entry.providerId}:${entry.status}`);
+          },
+          dailyQuotaDeps: {
+            getDoc: async () => null,
+            commitTx: async () => {},
+          },
+        },
+        [
+          {
+            providerId: 'gemini',
+            modelId: GEMINI_TEXT_PRIMARY_MODEL,
+            pricingMode: 'free_tier',
+            isConfigured: () => true,
+            run: async () => {
+              throw new ProviderExecutionError({
+                providerId: 'gemini',
+                modelId: GEMINI_TEXT_PRIMARY_MODEL,
+                statusCode: 429,
+                rateLimited: true,
+                message: 'HTTP 429 quota exceeded',
+              });
+            },
+          },
+          {
+            providerId: 'zai',
+            modelId: ZAI_VISION_MODEL,
+            pricingMode: 'free_tier',
+            isConfigured: () => true,
+            run: async () => ({
+              durationMs: 120,
+              analysis: {
+                jewelryType: 'Brincos de cristal dourados',
+                colors: ['dourado', 'cristal'],
+                shape: 'gota elegante',
+                apparentMaterials: ['metal dourado'],
+                decorativeElements: ['cristais'],
+                preservationChecklist: ['Manter forma original'],
+                artisticDirection: 'Sombra suave sob os brincos.',
+                recommendedSceneId: 'champagne_studio',
+                providerId: 'zai',
+                modelId: ZAI_VISION_MODEL,
+              },
+            }),
+          },
+          {
+            providerId: 'groq',
+            modelId: GROQ_VISION_MODEL,
+            pricingMode: 'free_quota_limited',
+            isConfigured: () => false,
+            run: async () => {
+              throw new Error('Não deve executar quando Z.ai já respondeu');
+            },
+          },
+        ],
+      );
+      assert.equal(visionFallbackRes.analysis.providerId, 'zai');
+      assert.equal(visionFallbackRes.analysis.modelId, 'glm-4.6v-flash');
+      assert.deepEqual(visionLogCalls, ['gemini:error']);
+
+      // Copy fallback atravessando Gemini (503) -> Z.ai (402) -> Groq (missing_key skipped) -> OpenRouter (:free OK)
+      const copyOut = await generateMarketingCopyWithFallback(
+        { productName: 'Colar Aurora', categoryName: 'Colares', priceAoaFormatted: 'Preço sob confirmação', tone: 'Editorial' },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          writeLog: async () => {},
+          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+        },
+        [
+          {
+            providerId: 'gemini',
+            modelId: GEMINI_TEXT_PRIMARY_MODEL,
+            pricingMode: 'free_tier',
+            isConfigured: () => true,
+            run: async () => {
+              throw new ProviderExecutionError({
+                providerId: 'gemini',
+                modelId: GEMINI_TEXT_PRIMARY_MODEL,
+                statusCode: 503,
+                message: 'HTTP 503 high demand',
+              });
+            },
+          },
+          {
+            providerId: 'zai',
+            modelId: ZAI_TEXT_MODEL,
+            pricingMode: 'free_tier',
+            isConfigured: () => true,
+            run: async () => {
+              throw new ProviderExecutionError({
+                providerId: 'zai',
+                modelId: ZAI_TEXT_MODEL,
+                statusCode: 402,
+                paymentRequired: true,
+                message: 'HTTP 402 insufficient',
+              });
+            },
+          },
+          {
+            providerId: 'groq',
+            modelId: GROQ_TEXT_MODEL,
+            pricingMode: 'free_quota_limited',
+            isConfigured: () => false,
+            run: async () => {
+              throw new Error('Skip missing key');
+            },
+          },
+          {
+            providerId: 'openrouter',
+            modelId: OPENROUTER_TEXT_PRIMARY_MODEL,
+            pricingMode: 'free_quota_limited',
+            isConfigured: () => true,
+            run: async () => ({
+              headline: 'Brilho em Caála',
+              caption: 'Colar Aurora em destaque na VASS-ACESSÓRIOS.',
+              cta: 'Encomendar via WhatsApp',
+              providerId: 'openrouter',
+              modelUsed: OPENROUTER_TEXT_PRIMARY_MODEL,
+            }),
+          },
+        ],
+      );
+      assert.equal(copyOut.providerId, 'openrouter');
+      assert.equal(copyOut.modelUsed, 'nvidia/nemotron-3-ultra-550b-a55b:free');
+
+      // 15f. Teto diário (ex: 5/5 na Bria ou 50/50 OpenRouter) bloqueia sem chamar API
+      const dateKey = getCurrentUtcDateKey(sampleDate);
+      const dailyAtCap = await reserveDailyProviderSlot({
+        idToken: 'fake-tok',
+        scope: `bria:${BRIA_MODEL_ID}`,
+        dailyLimit: BRIA_DAILY_LIMIT,
+        performedByEmail: 'rotaao.inc@gmail.com',
+        now: sampleDate,
+        deps: {
+          getDoc: async () => ({
+            name: `projects/test/databases/(default)/documents/studioConfig/daily-${dateKey}`,
+            fields: {
+              counts: {
+                mapValue: {
+                  fields: {
+                    [sanitizeDailyBucketKey(`bria:${BRIA_MODEL_ID}`)]: { integerValue: '5' },
+                  },
+                },
+              },
+            },
+            updateTime: '2026-12-29T12:00:00.000Z',
+          }),
+          commitTx: async () => {
+            throw new Error('Não deve fazer commit quando teto diário atingido');
+          },
+        },
+      });
+      assert.equal(dailyAtCap.allowed, false);
+      assert.equal(dailyAtCap.used, 5);
+      assert.equal(dailyAtCap.limit, 5);
+
+      // 15g. Edição de Fundo: Bria devolve HTTP 402 -> trata como indisponível sem cobrar, pula Clipdrop sem chave, e cai para AI Horde!
+      process.env.AIHORDE_API_KEY = 'horde_test_key_valid_001';
+      delete process.env.CLIPDROP_API_KEY;
+      delete process.env.HUGGINGFACE_API_KEY;
+
+      let aiHordeSubmittedPayload: Record<string, unknown> | null = null;
+      const editLogs: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('bria-api.com')) {
+          return new Response(
+            JSON.stringify({ error: 'Payment method required to use trial credits' }),
+            { status: 402, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('aihorde.net/api/v2/generate/async')) {
+          aiHordeSubmittedPayload = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          return new Response(JSON.stringify({ id: 'job_horde_123', kudos: 4 }), {
+            status: 202,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('aihorde.net/api/v2/generate/check/job_horde_123')) {
+          return new Response(JSON.stringify({ done: true, faulted: false, is_possible: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('aihorde.net/api/v2/generate/status/job_horde_123')) {
+          return new Response(
+            JSON.stringify({
+              generations: [{ img: 'data:image/png;base64,aG9yZGUtb3V0cHV0', censored: false }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        throw new Error(`Fetch inesperado em teste de edição: ${url}`);
+      }) as typeof fetch;
+
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[0].providerId, 'bria');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[1].providerId, 'clipdrop');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[2].providerId, 'aihorde');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[4].providerId, 'huggingface');
+
+      const chainEditResult = await editImageWithFallbackChain(
+        {
+          startFrom: 'auto',
+          autoFallback: true,
+          allowPaidProviders: false,
+          maxUploadBytes: 5 * 1024 * 1024,
+          editRequest: {
+            imageBase64: Buffer.from('fake-img').toString('base64'),
+            mimeType: 'image/png',
+            maskBase64: Buffer.from('fake-mask').toString('base64'),
+            denoisingStrength: 0.9, // deve ser limitado a 0.35!
+            sceneName: 'Champagne Studio',
+            sceneHint: 'Mármore creme',
+            artisticDirection: 'Fundo suave',
+          },
+        },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+          writeLog: async (entry) => {
+            editLogs.push(`${entry.providerId}:${entry.status}`);
+          },
+        },
+      );
+
+      assert.equal(chainEditResult.providerId, 'aihorde');
+      assert.equal(chainEditResult.modelId, AIHORDE_INPAINTING_MODEL);
+      assert.equal(chainEditResult.fallbackUsed, true);
+      assert.ok(editLogs.includes('bria:blocked_cost_control'), 'Bria 402 deve ser registada como blocked_cost_control');
+      assert.ok(aiHordeSubmittedPayload);
+      assert.equal((aiHordeSubmittedPayload as { source_processing?: string }).source_processing, 'inpainting');
+      assert.equal(
+        ((aiHordeSubmittedPayload as { params?: { denoising_strength?: number } }).params)?.denoising_strength,
+        0.35,
+        'AI Horde deve travar denoising_strength em <= 0.35',
+      );
+      assert.ok(
+        ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'bria') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'clipdrop') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'aihorde') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'zai') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'groq') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'openrouter'),
+      );
+    } finally {
+      globalThis.fetch = originalFetchStudio;
+      for (const [k, v] of Object.entries(savedProviderEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
 
     resetWorkerRateLimitsForTests();
   } finally {

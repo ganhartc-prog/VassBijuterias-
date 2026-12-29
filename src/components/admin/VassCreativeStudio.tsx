@@ -118,11 +118,17 @@ function getAvailabilityBadge(cap: ImageProviderCapability): {
         toneClass: 'text-[#8B5A12] bg-[#FFF8EB] border-[#E5BD70]',
       };
     case 'quota_exhausted': {
-      const noBilling = /sem billing|sem quota gratuita/i.test(
+      const dailyHit =
+        typeof cap.dailyLimit === 'number' && (cap.dailyUsed ?? 0) >= cap.dailyLimit;
+      const paymentHit = /402|pagamento|sem billing|sem quota gratuita/i.test(
         `${cap.pricingNote} ${cap.verifiedStatusNote}`,
       );
       return {
-        label: noBilling ? 'Sem quota gratuita' : 'Quota mensal esgotada',
+        label: dailyHit
+          ? 'Teto diário atingido'
+          : paymentHit
+            ? 'Sem quota / Bloqueado 402'
+            : 'Quota mensal esgotada',
         toneClass: 'text-[#7B3B2D] bg-[#FDF1EE] border-[#E8BEB4]',
       };
     }
@@ -130,6 +136,11 @@ function getAvailabilityBadge(cap: ImageProviderCapability): {
       return {
         label: 'Chave não configurada',
         toneClass: 'text-[#50382D] bg-[#FAF5EF] border-[#EBD5C1]',
+      };
+    case 'pending':
+      return {
+        label: 'Pendente de ativação',
+        toneClass: 'text-[#8B5A12] bg-[#FFF8EB] border-[#E5BD70]',
       };
     case 'unsupported_editing':
       return {
@@ -141,6 +152,19 @@ function getAvailabilityBadge(cap: ImageProviderCapability): {
         label: 'Não Verificado',
         toneClass: 'text-[#6E6762] bg-[#F5F2EE] border-[#DED6CE]',
       };
+  }
+}
+
+function getModalityLabel(cap: ImageProviderCapability): string {
+  switch (cap.modality) {
+    case 'vision':
+      return 'Visão (Fase A/B)';
+    case 'text':
+      return 'Copy / Texto';
+    case 'vision_and_text':
+      return 'Visão & Copy';
+    default:
+      return cap.supportsMask ? 'Edição + Inpaint' : cap.supportsImageEditing ? 'Edição Fundo' : 'Texto-Imagem';
   }
 }
 
@@ -178,9 +202,8 @@ export function VassCreativeStudio({
   // Cenário & Provider
   const [selectedSceneId, setSelectedSceneId] = useState<string>(STUDIO_SCENES[0].id);
   const [providers, setProviders] = useState<ImageProviderCapability[]>([]);
-  const [selectedProviderKey, setSelectedProviderKey] = useState<string>(
-    'gemini::gemini-3.1-flash-lite-image',
-  );
+  const [selectedProviderKey, setSelectedProviderKey] = useState<string>('auto::free-edit-chain');
+  const [autoFallbackEnabled, setAutoFallbackEnabled] = useState(true);
   const [loadingProviders, setLoadingProviders] = useState(false);
 
   // Quota & Logs
@@ -244,13 +267,20 @@ export function VassCreativeStudio({
   const monthlyQuotaExhausted =
     quotaAvailable && monthlyUsed !== null && monthlyUsed >= quotaSettings.monthlyLimit;
 
-  // Modelos selecionáveis na Fase C: esconde modelos pagos por uso quando pagos estão bloqueados
+  // Modelos selecionáveis na Fase C: apenas adaptadores de edição de imagem (ocultando pagos quando bloqueados)
   const selectableProviders = useMemo(
     () =>
-      quotaSettings.allowPaidProviders
-        ? providers
-        : providers.filter((p) => p.pricingMode !== 'paid_per_use'),
+      providers.filter((p) => {
+        if (p.modality && p.modality !== 'image_edit') return false;
+        return quotaSettings.allowPaidProviders ? true : p.pricingMode !== 'paid_per_use';
+      }),
     [providers, quotaSettings.allowPaidProviders],
+  );
+
+  const isAutoChainSelected = selectedProviderKey === 'auto::free-edit-chain';
+  const hasAnyReadyEditProvider = useMemo(
+    () => selectableProviders.some((p) => p.availability === 'ready'),
+    [selectableProviders],
   );
 
   const studioPhotoCatalogOptions = useMemo(() => {
@@ -269,6 +299,7 @@ export function VassCreativeStudio({
   }, []);
 
   const selectedProvider = useMemo(() => {
+    if (isAutoChainSelected) return null;
     const [pId, ...mParts] = selectedProviderKey.split('::');
     const mId = mParts.join('::');
     return (
@@ -277,7 +308,7 @@ export function VassCreativeStudio({
       selectableProviders[0] ??
       null
     );
-  }, [selectableProviders, selectedProviderKey]);
+  }, [isAutoChainSelected, selectableProviders, selectedProviderKey]);
 
   const loadStudioMeta = useCallback(async () => {
     if (!isAdmin) return;
@@ -526,7 +557,7 @@ export function VassCreativeStudio({
       pushToast({ type: 'error', title: 'Carregue a fotografia original antes de editar.' });
       return;
     }
-    if (!selectedProvider) {
+    if (!isAutoChainSelected && !selectedProvider) {
       pushToast({ type: 'error', title: 'Selecione um provider de imagem.' });
       return;
     }
@@ -545,8 +576,9 @@ export function VassCreativeStudio({
             : '1:1';
 
       const result = await editProductPhotoStudio({
-        providerId: selectedProvider.providerId,
-        modelId: selectedProvider.modelId,
+        providerId: isAutoChainSelected ? 'auto' : selectedProvider!.providerId,
+        modelId: isAutoChainSelected ? 'free-edit-chain' : selectedProvider!.modelId,
+        autoFallback: isAutoChainSelected ? true : autoFallbackEnabled,
         imageDataUrl: uploadedPhoto.dataUrl,
         sceneName: selectedScene.name,
         sceneHint: selectedScene.promptHint,
@@ -561,8 +593,10 @@ export function VassCreativeStudio({
       setEditResultNote(result.note);
       pushToast({
         type: 'success',
-        title: 'Fase C concluída — Valide na Fase D',
-        description: 'Compare o original e o resultado lado a lado antes de aprovar.',
+        title: `Fase C concluída (${result.providerId}) — Valide na Fase D`,
+        description: result.fallbackUsed
+          ? `Executado com fallback automático para ${result.providerId} · ${result.modelId}. Compare antes de aprovar.`
+          : 'Compare o original e o resultado lado a lado antes de aprovar.',
       });
       void loadStudioMeta();
     } catch (error) {
@@ -661,7 +695,11 @@ export function VassCreativeStudio({
       const safeCaption = res.caption.replace(/\b0(?:[.,]0+)?\s*(?:kz|aoa)\b/gi, PRICE_PENDING_LABEL);
       setHeadline(res.headline);
       setCaption(safeCaption);
-      pushToast({ type: 'success', title: 'Texto editorial gerado com Gemini' });
+      pushToast({
+        type: 'success',
+        title: `Texto editorial gerado (${res.providerId || 'gemini'})`,
+        description: res.modelId ? `Modelo gratuito: ${res.modelId}` : undefined,
+      });
       void loadStudioMeta();
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao gerar texto.';
@@ -1196,13 +1234,15 @@ export function VassCreativeStudio({
                 <Sparkles className="w-4 h-4 text-[#C49343]" />
               </div>
 
-              {/* FASE A: Análise Gemini Vision */}
+              {/* FASE A: Análise Visão Multi-Provider Gratuita */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#11100F]">
                     Fase A &amp; B — Análise da Peça e Direção
                   </span>
-                  <span className="text-[11px] text-[#50382D]">Gemini Vision</span>
+                  <span className="text-[10px] text-[#50382D] truncate">
+                    Gemini → Z.ai → Groq → OpenRouter
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1218,7 +1258,7 @@ export function VassCreativeStudio({
                         ? 'A analisar peça original...'
                         : analysis
                           ? 'Reanalisar Fotografia (Fase A/B)'
-                          : 'Analisar Peça com Gemini (Fase A/B)'}
+                          : 'Analisar Peça (Fase A/B)'}
                   </span>
                 </button>
               </div>
@@ -1226,7 +1266,7 @@ export function VassCreativeStudio({
               {analyzing && (
                 <div className="p-3 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-2">
                   <div className="flex items-center justify-between text-[11px] font-medium text-[#11100F]">
-                    <span>A analisar bijuteria com Gemini Vision...</span>
+                    <span>A analisar bijuteria (cadeia gratuita Vision)...</span>
                     <span className="text-[#C49343] font-semibold">Fase A/B</span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-[#EBD5C1]/60 overflow-hidden">
@@ -1242,9 +1282,12 @@ export function VassCreativeStudio({
                   transition={{ duration: 0.3, ease: LUXURY_EASE }}
                   className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-2 text-xs"
                 >
-                  <p className="font-semibold text-[#11100F]">
-                    {analysis.jewelryType}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold text-[#11100F]">{analysis.jewelryType}</p>
+                    <span className="text-[10px] text-[#50382D] truncate">
+                      {analysis.providerId} · {analysis.modelId}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-1 gap-1 text-[11px] text-[#50382D]">
                     <p>
                       <strong className="text-[#11100F]">Cores:</strong>{' '}
@@ -1310,6 +1353,9 @@ export function VassCreativeStudio({
                   onChange={(e) => setSelectedProviderKey(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                 >
+                  <option value="auto::free-edit-chain">
+                    Automático Gratuito (Bria → Clipdrop → AI Horde → Hugging Face)
+                  </option>
                   {selectableProviders.map((cap) => {
                     const key = `${cap.providerId}::${cap.modelId}`;
                     const statusLabel = getAvailabilityBadge(cap).label;
@@ -1320,29 +1366,73 @@ export function VassCreativeStudio({
                     );
                   })}
                 </select>
+
+                <label className="flex items-start gap-2 text-[11px] text-[#50382D] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isAutoChainSelected ? true : autoFallbackEnabled}
+                    disabled={isAutoChainSelected}
+                    onChange={(e) => setAutoFallbackEnabled(e.target.checked)}
+                    className="accent-[#C49343] mt-0.5"
+                  />
+                  <span>
+                    Fallback automático apenas entre provedores gratuitos em 429/402/5xx (nunca
+                    para pagos).
+                  </span>
+                </label>
+
                 {!quotaSettings.allowPaidProviders && (
                   <p className="text-[11px] text-[#8B5A12]">
                     Modelos pagos por uso estão ocultos e bloqueados — sem plano pago.
                   </p>
                 )}
 
-                {selectedProvider && (
+                {isAutoChainSelected ? (
                   <div className="p-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-[11px] space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-[#11100F]">
-                        {selectedProvider.modelLabel}
+                        Cadeia Gratuita de Edição de Fundo
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${getAvailabilityBadge(selectedProvider).toneClass}`}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                          hasAnyReadyEditProvider
+                            ? 'text-[#1F6A3C] bg-[#ECF8F0] border-[#BCE3C8]'
+                            : 'text-[#7B3B2D] bg-[#FDF1EE] border-[#E8BEB4]'
+                        }`}
                       >
-                        {getAvailabilityBadge(selectedProvider).label}
+                        {hasAnyReadyEditProvider ? 'Disponível' : 'Sem provedor ativo'}
                       </span>
                     </div>
-                    <p className="text-[#50382D]">{selectedProvider.verifiedStatusNote}</p>
                     <p className="text-[#50382D]">
-                      <strong>Custo:</strong> {selectedProvider.pricingNote}
+                      Ordem: Bria (5/dia) → Clipdrop (5/dia) → AI Horde (Open RAIL-M/++-M, 40/dia)
+                      → Hugging Face (FLUX.1-Kontext-dev). Saltará automaticamente chaves ausentes,
+                      402 ou tetos diários.
                     </p>
                   </div>
+                ) : (
+                  selectedProvider && (
+                    <div className="p-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-[11px] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#11100F]">
+                          {selectedProvider.modelLabel}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${getAvailabilityBadge(selectedProvider).toneClass}`}
+                        >
+                          {getAvailabilityBadge(selectedProvider).label}
+                        </span>
+                      </div>
+                      <p className="text-[#50382D]">{selectedProvider.verifiedStatusNote}</p>
+                      <p className="text-[#50382D]">
+                        <strong>Custo:</strong> {selectedProvider.pricingNote}
+                      </p>
+                      {selectedProvider.finiteCreditsWarning && (
+                        <p className="text-[#8B5A12] font-medium">
+                          {selectedProvider.finiteCreditsWarning}
+                        </p>
+                      )}
+                    </div>
+                  )
                 )}
 
                 <button
@@ -1350,8 +1440,10 @@ export function VassCreativeStudio({
                   disabled={
                     !uploadedPhoto ||
                     editingImage ||
-                    !selectedProvider ||
-                    selectedProvider.availability !== 'ready' ||
+                    (isAutoChainSelected
+                      ? !hasAnyReadyEditProvider
+                      : !selectedProvider ||
+                        (selectedProvider.availability !== 'ready' && !autoFallbackEnabled)) ||
                     monthlyQuotaExhausted ||
                     Boolean(quotaError)
                   }
@@ -1647,7 +1739,7 @@ export function VassCreativeStudio({
 
               <div>
                 <label className="block text-xs font-semibold text-[#50382D] mb-1">
-                  Tom do Texto (Gemini)
+                  Tom do Texto (Gemini → Z.ai → Groq → OpenRouter)
                 </label>
                 <input
                   type="text"
@@ -1671,7 +1763,7 @@ export function VassCreativeStudio({
                   {monthlyQuotaExhausted
                     ? 'Quota mensal esgotada'
                     : generatingCopy
-                      ? 'A escrever com Gemini...'
+                      ? 'A escrever copy gratuita...'
                       : 'Gerar Título & Legenda'}
                 </span>
               </button>
@@ -1980,6 +2072,39 @@ export function VassCreativeStudio({
             </div>
           </form>
 
+          {/* Cadeias de Fallback Gratuito */}
+          <section className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-3">
+            <h3 className="font-display text-lg font-semibold text-[#11100F]">
+              Ordem de Fallback Gratuito (Zero Custo · Sem Fallback Pago)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
+                <p className="font-semibold text-[#11100F]">Visão (Fase A/B)</p>
+                <p className="text-[#50382D]">
+                  Gemini (<code className="text-[10px]">gemini-3.5-flash-lite</code>) → Z.ai (
+                  <code className="text-[10px]">glm-4.6v-flash</code>) → Groq (
+                  <code className="text-[10px]">qwen/qwen3.8-27b</code>) → OpenRouter (
+                  <code className="text-[10px]">:free</code>)
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
+                <p className="font-semibold text-[#11100F]">Copy / Texto (Compositor)</p>
+                <p className="text-[#50382D]">
+                  Gemini → Z.ai (<code className="text-[10px]">glm-4.7-flash</code>) → Groq (
+                  <code className="text-[10px]">openai/gpt-oss-120b</code>) → OpenRouter (
+                  <code className="text-[10px]">:free</code>)
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
+                <p className="font-semibold text-[#11100F]">Edição de Fundo (Fase C)</p>
+                <p className="text-[#50382D]">
+                  Bria (5/dia) → Clipdrop (5/dia) → AI Horde (Open RAIL-M/++-M) → Hugging Face (
+                  <code className="text-[10px]">FLUX.1-Kontext-dev</code>)
+                </p>
+              </div>
+            </div>
+          </section>
+
           {/* Tabela de Capacidades por Provider e Modelo */}
           <section className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
@@ -1988,8 +2113,8 @@ export function VassCreativeStudio({
                   Capacidades Verificadas por Provider &amp; Modelo
                 </h3>
                 <p className="text-xs text-[#50382D]">
-                  Cada chamada executa apenas um provider selecionado manualmente — sem tentativas
-                  automáticas ocultas nem resultados simulados.
+                  Testes de ligação de Bria e Clipdrop validam apenas presença/formato sem gastar
+                  créditos finitos; Groq, OpenRouter e AI Horde usam endpoints gratuitos sem custo.
                 </p>
               </div>
               <button
@@ -2007,8 +2132,8 @@ export function VassCreativeStudio({
                 <thead>
                   <tr className="border-b border-[#EBD5C1] text-[11px] uppercase tracking-wider text-[#50382D]">
                     <th className="py-2.5 pr-4">Provider / Modelo</th>
-                    <th className="py-2.5 px-3">Imagem Entrada</th>
-                    <th className="py-2.5 px-3">Edição Real</th>
+                    <th className="py-2.5 px-3">Função</th>
+                    <th className="py-2.5 px-3">Uso Diário</th>
                     <th className="py-2.5 px-3">Custo</th>
                     <th className="py-2.5 px-3">Estado</th>
                     <th className="py-2.5 pl-3 text-right">Ligação</th>
@@ -2039,6 +2164,16 @@ export function VassCreativeStudio({
                               ? 'Bloqueado — sem plano pago. Este modelo está desativado enquanto pagos estiverem bloqueados.'
                               : cap.verifiedStatusNote}
                           </p>
+                          {cap.finiteCreditsWarning && !isPaidBlocked && (
+                            <p className="text-[11px] text-[#8B5A12] mt-0.5 font-medium">
+                              {cap.finiteCreditsWarning}
+                            </p>
+                          )}
+                          {cap.licenseNote && !isPaidBlocked && (
+                            <p className="text-[10px] text-[#50382D] mt-0.5">
+                              Licença: {cap.licenseNote}
+                            </p>
+                          )}
                           {health && (
                             <p
                               className={`text-[11px] mt-1 font-medium ${
@@ -2049,11 +2184,11 @@ export function VassCreativeStudio({
                             </p>
                           )}
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          {cap.supportsImageInput ? 'Sim' : 'Não'}
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          {cap.supportsImageEditing ? 'Sim' : 'Não'}
+                        <td className="py-3 px-3 whitespace-nowrap">{getModalityLabel(cap)}</td>
+                        <td className="py-3 px-3 whitespace-nowrap tabular-nums">
+                          {typeof cap.dailyLimit === 'number'
+                            ? `${cap.dailyUsed ?? 0} / ${cap.dailyLimit}`
+                            : 'Limite mensal'}
                         </td>
                         <td className="py-3 px-3 whitespace-nowrap">
                           {getPricingLabel(cap.pricingMode)}

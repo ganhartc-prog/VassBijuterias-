@@ -16,15 +16,32 @@ import {
   withResourceLocks,
   type FirestoreDocument,
 } from '../firestoreRest.ts';
+import { AIHORDE_IMAGE_ADAPTERS } from './aihordeAdapter.ts';
 import { APIMIX_IMAGE_ADAPTERS } from './apimixAdapter.ts';
+import { BRIA_IMAGE_ADAPTERS } from './briaAdapter.ts';
+import { CLIPDROP_IMAGE_ADAPTERS } from './clipdropAdapter.ts';
 import { CLOUDFLARE_IMAGE_ADAPTERS } from './cloudflareAdapter.ts';
-import { GEMINI_IMAGE_ADAPTERS } from './geminiAdapter.ts';
+import { GEMINI_IMAGE_ADAPTERS, GEMINI_TEXT_VISION_ADAPTER } from './geminiAdapter.ts';
+import { GROQ_ADAPTERS } from './groqAdapter.ts';
 import { HUGGINGFACE_IMAGE_ADAPTERS } from './huggingfaceAdapter.ts';
 import { NVIDIA_IMAGE_ADAPTERS } from './nvidiaAdapter.ts';
+import { OPENROUTER_ADAPTERS } from './openrouterAdapter.ts';
+import { ZAI_ADAPTERS } from './zaiAdapter.ts';
 import { verifyImageMagicBytes } from '../imageMagic.ts';
-import { resolveAdapterCapability, type ImageProviderAdapter } from './types.ts';
+import {
+  resolveAdapterCapability,
+  type DailyCapabilityInfo,
+  type ImageProviderAdapter,
+} from './types.ts';
 
 export const ALL_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
+  GEMINI_TEXT_VISION_ADAPTER,
+  ...ZAI_ADAPTERS,
+  ...GROQ_ADAPTERS,
+  ...OPENROUTER_ADAPTERS,
+  ...BRIA_IMAGE_ADAPTERS,
+  ...CLIPDROP_IMAGE_ADAPTERS,
+  ...AIHORDE_IMAGE_ADAPTERS,
   ...GEMINI_IMAGE_ADAPTERS,
   ...HUGGINGFACE_IMAGE_ADAPTERS,
   ...CLOUDFLARE_IMAGE_ADAPTERS,
@@ -107,10 +124,268 @@ export function getStudioUsageDocPath(now: Date = new Date()): string {
   return `studioConfig/${getStudioUsageDocId(now)}`;
 }
 
+export function getCurrentUtcDateKey(now: Date = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(now.getUTCDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getDailyQuotaDocPath(now: Date = new Date()): string {
+  return `studioConfig/daily-${getCurrentUtcDateKey(now)}`;
+}
+
+export function sanitizeDailyBucketKey(scope: string): string {
+  return scope.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96) || 'default';
+}
+
+export interface DailyProviderUsageMap {
+  counts: Record<string, number>;
+  blockedReasons: Record<string, string>;
+}
+
+interface DailyProviderDocShape {
+  id?: string;
+  dateKey?: string;
+  counts?: Record<string, number>;
+  blockedReasons?: Record<string, string>;
+  updatedByEmail?: string;
+}
+
+export interface DailyQuotaDeps {
+  getDoc?: typeof getFirestoreDocRest;
+  commitTx?: typeof commitFirestoreTransaction;
+}
+
+function normalizeDailyDoc(doc: FirestoreDocument | null): DailyProviderUsageMap {
+  if (!doc) return { counts: {}, blockedReasons: {} };
+  const parsed = fromFirestoreDoc<DailyProviderDocShape>(doc);
+  const counts: Record<string, number> = {};
+  if (parsed.counts && typeof parsed.counts === 'object') {
+    for (const [k, v] of Object.entries(parsed.counts)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n >= 0) {
+        counts[k] = Math.floor(n);
+      }
+    }
+  }
+  const blockedReasons: Record<string, string> = {};
+  if (parsed.blockedReasons && typeof parsed.blockedReasons === 'object') {
+    for (const [k, v] of Object.entries(parsed.blockedReasons)) {
+      if (typeof v === 'string' && v.trim()) {
+        blockedReasons[k] = v.trim().slice(0, 240);
+      }
+    }
+  }
+  return { counts, blockedReasons };
+}
+
+export async function getDailyProviderUsageMap(
+  idToken: string,
+  now: Date = new Date(),
+  options?: { deps?: DailyQuotaDeps },
+): Promise<DailyProviderUsageMap> {
+  const docPath = getDailyQuotaDocPath(now);
+  const getDoc = options?.deps?.getDoc ?? getFirestoreDocRest;
+  try {
+    const doc = await getDoc(docPath, idToken);
+    return normalizeDailyDoc(doc);
+  } catch (err) {
+    const detail = formatSafeErrorDetail(err);
+    throw new StudioQuotaUnavailableError(
+      `Não foi possível verificar os tetos diários (${docPath}) — bloqueado por segurança (fail-closed): ${detail}`,
+    );
+  }
+}
+
+export async function reserveDailyProviderSlot(params: {
+  idToken: string;
+  scope: string;
+  dailyLimit: number;
+  performedByEmail: string;
+  now?: Date;
+  deps?: DailyQuotaDeps;
+}): Promise<{ allowed: boolean; used: number; limit: number; blockedReason?: string }> {
+  const now = params.now ?? new Date();
+  const dateKey = getCurrentUtcDateKey(now);
+  const docId = `daily-${dateKey}`;
+  const docPath = `studioConfig/${docId}`;
+  const bucketKey = sanitizeDailyBucketKey(params.scope);
+  const { dbPath } = getFirestoreDbBase();
+  const getDoc = params.deps?.getDoc ?? getFirestoreDocRest;
+  const commitTx = params.deps?.commitTx ?? commitFirestoreTransaction;
+  const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160) || 'admin';
+
+  return withResourceLocks([`daily:${docId}`], async () => {
+    const MAX_ATTEMPTS = 4;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        const existing = await getDoc(docPath, params.idToken);
+        const state = normalizeDailyDoc(existing);
+        const existingReason = state.blockedReasons[bucketKey];
+        if (existingReason) {
+          return {
+            allowed: false,
+            used: state.counts[bucketKey] ?? 0,
+            limit: params.dailyLimit,
+            blockedReason: existingReason,
+          };
+        }
+
+        const currentUsed = state.counts[bucketKey] ?? 0;
+        if (currentUsed >= params.dailyLimit) {
+          return {
+            allowed: false,
+            used: currentUsed,
+            limit: params.dailyLimit,
+          };
+        }
+
+        const nextUsed = currentUsed + 1;
+        const nextCounts = { ...state.counts, [bucketKey]: nextUsed };
+
+        if (!existing) {
+          await commitTx(
+            [
+              {
+                update: {
+                  name: `${dbPath}/documents/${docPath}`,
+                  fields: toFirestoreFields({
+                    id: docId,
+                    dateKey,
+                    counts: nextCounts,
+                    blockedReasons: state.blockedReasons,
+                    updatedByEmail,
+                  }),
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                currentDocument: { exists: false },
+              },
+            ],
+            params.idToken,
+          );
+        } else {
+          await commitTx(
+            [
+              {
+                update: {
+                  name: existing.name || `${dbPath}/documents/${docPath}`,
+                  fields: toFirestoreFields({
+                    counts: nextCounts,
+                    updatedByEmail,
+                  }),
+                },
+                updateMask: { fieldPaths: ['counts', 'updatedByEmail'] },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                currentDocument: existing.updateTime
+                  ? { updateTime: existing.updateTime }
+                  : { exists: true },
+              },
+            ],
+            params.idToken,
+          );
+        }
+
+        return {
+          allowed: true,
+          used: nextUsed,
+          limit: params.dailyLimit,
+        };
+      } catch (err) {
+        if (isFirestorePreconditionOrConflictError(err) && attempt < MAX_ATTEMPTS - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+          continue;
+        }
+        const detail = formatSafeErrorDetail(err);
+        throw new StudioQuotaUnavailableError(
+          `Não foi possível reservar teto diário (${docPath}) — bloqueado por segurança (fail-closed): ${detail}`,
+        );
+      }
+    }
+
+    throw new StudioQuotaUnavailableError(
+      `Não foi possível reservar teto diário (${docPath}): conflito concorrente persistente.`,
+    );
+  });
+}
+
+export async function markDailyProviderBlocked(params: {
+  idToken: string;
+  scope: string;
+  reason: string;
+  performedByEmail: string;
+  now?: Date;
+  deps?: DailyQuotaDeps;
+}): Promise<void> {
+  const now = params.now ?? new Date();
+  const dateKey = getCurrentUtcDateKey(now);
+  const docId = `daily-${dateKey}`;
+  const docPath = `studioConfig/${docId}`;
+  const bucketKey = sanitizeDailyBucketKey(params.scope);
+  const { dbPath } = getFirestoreDbBase();
+  const getDoc = params.deps?.getDoc ?? getFirestoreDocRest;
+  const commitTx = params.deps?.commitTx ?? commitFirestoreTransaction;
+  const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160) || 'admin';
+  const cleanReason = params.reason.trim().slice(0, 220);
+
+  try {
+    await withResourceLocks([`daily:${docId}`], async () => {
+      const existing = await getDoc(docPath, params.idToken);
+      const state = normalizeDailyDoc(existing);
+      const nextReasons = { ...state.blockedReasons, [bucketKey]: cleanReason };
+
+      if (!existing) {
+        await commitTx(
+          [
+            {
+              update: {
+                name: `${dbPath}/documents/${docPath}`,
+                fields: toFirestoreFields({
+                  id: docId,
+                  dateKey,
+                  counts: state.counts,
+                  blockedReasons: nextReasons,
+                  updatedByEmail,
+                }),
+              },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              currentDocument: { exists: false },
+            },
+          ],
+          params.idToken,
+        );
+      } else {
+        await commitTx(
+          [
+            {
+              update: {
+                name: existing.name || `${dbPath}/documents/${docPath}`,
+                fields: toFirestoreFields({
+                  blockedReasons: nextReasons,
+                  updatedByEmail,
+                }),
+              },
+              updateMask: { fieldPaths: ['blockedReasons', 'updatedByEmail'] },
+              updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+              currentDocument: existing.updateTime
+                ? { updateTime: existing.updateTime }
+                : { exists: true },
+            },
+          ],
+          params.idToken,
+        );
+      }
+    });
+  } catch (err) {
+    console.warn(
+      `[DailyQuota] Aviso: não foi possível persistir bloqueio de ${bucketKey}:`,
+      formatSafeErrorDetail(err),
+    );
+  }
+}
+
 /**
  * Conta o uso mensal UTC a partir da lista completa de registos aiUsageLogs.
- * Mantido como utilitário de auditoria/migração; a quota em runtime usa o contador
- * atómico studioConfig/usage-YYYY-MM (sem depender de listagem em aiUsageLogs).
  */
 export function countMonthlyUsageFromLogs(
   logs: Array<Partial<AiUsageLog>>,
@@ -127,7 +402,9 @@ export function countMonthlyUsageFromLogs(
     if (
       log.phase === 'health_check' &&
       typeof log.note === 'string' &&
-      /(não configurada|em falta|não verificado|sem chamada de inferência)/i.test(log.note)
+      /(não configurada|em falta|não verificado|sem chamada de inferência|0 créditos consumidos|0 kudos gastos|0 tokens gastos)/i.test(
+        log.note,
+      )
     ) {
       continue;
     }
@@ -144,11 +421,6 @@ export function countMonthlyUsageFromLogs(
 export interface MonthlyUsageDeps {
   getDoc?: typeof getFirestoreDocRest;
   commitTx?: typeof commitFirestoreTransaction;
-  /**
-   * Hook opcional apenas para auditoria/testes legados. Em produção NÃO é chamado no
-   * caminho da quota; mesmo se falhar com 403, apenas regista aviso sanitizado e o
-   * contador studioConfig/usage-YYYY-MM continua a ser a fonte única de verdade.
-   */
   listLegacyLogs?: (idToken: string) => Promise<unknown>;
 }
 
@@ -166,15 +438,6 @@ function parseUsedCount(doc: FirestoreDocument, docPath: string): number {
   return val;
 }
 
-/**
- * Lê o contador mensal O(1) studioConfig/usage-YYYY-MM.
- * - Se não existir (404) e houver email de admin, inicializa-o de forma idempotente com
- *   usedCount=0 via documents:commit otimista (currentDocument.exists=false, sem beginTransaction)
- *   e relê para confirmar.
- * - Se a criação/leitura falhar, lança StudioQuotaUnavailableError (503 fail-closed)
- *   mencionando studioConfig/usage-YYYY-MM (nunca aiUsageLogs).
- * - Nunca bloqueia nem duplica contagem por causa de falhas 403 em aiUsageLogs legado.
- */
 export async function getMonthlyUsageCount(
   idToken: string,
   now: Date = new Date(),
@@ -241,7 +504,6 @@ export async function getMonthlyUsageCount(
     );
   }
 
-  // Hook legado (apenas diagnóstico/testes): nunca bloqueia nem soma ao contador autoritativo.
   if (options?.deps?.listLegacyLogs) {
     try {
       await options.deps.listLegacyLogs(idToken);
@@ -261,14 +523,6 @@ export interface ReserveSlotResult {
   newUsed: number;
 }
 
-/**
- * Reserva e incrementa atomicamente (+1) uma unidade em studioConfig/usage-YYYY-MM
- * por concorrência otimista REST (GET + documents:commit com precondição updateTime/exists=false,
- * sem documents:beginTransaction que exige OAuth2 IAM e falha 403 com idToken de utilizador).
- * - Se currentUsed >= monthlyLimit, aborta sem incrementar (allowed: false).
- * - Em conflito de concorrência (409 / FAILED_PRECONDITION / ABORTED), relê e tenta novamente até 4x.
- * - Se falhar por permissões/rede/403, lança StudioQuotaUnavailableError imediatamente (fail-closed).
- */
 export async function reserveMonthlyUsageSlot(params: {
   idToken: string;
   monthlyLimit: number;
@@ -381,25 +635,53 @@ export async function reserveMonthlyUsageSlot(params: {
   });
 }
 
+function buildDailyInfoForAdapter(
+  adapter: ImageProviderAdapter,
+  dailyMap: DailyProviderUsageMap,
+): DailyCapabilityInfo | undefined {
+  if (!adapter.dailyScope && typeof adapter.dailyLimit !== 'number') {
+    return undefined;
+  }
+  const bucketKey = sanitizeDailyBucketKey(
+    adapter.dailyScope ?? `${adapter.providerId}:${adapter.modelId}`,
+  );
+  return {
+    used: dailyMap.counts[bucketKey] ?? 0,
+    limit: adapter.dailyLimit,
+    blockedReason: dailyMap.blockedReasons[bucketKey],
+  };
+}
+
 export async function listStudioCapabilities(
   idToken: string,
-  options?: { performedByEmail?: string; now?: Date; monthlyUsageDeps?: MonthlyUsageDeps },
+  options?: {
+    performedByEmail?: string;
+    now?: Date;
+    monthlyUsageDeps?: MonthlyUsageDeps;
+    dailyQuotaDeps?: DailyQuotaDeps;
+  },
 ): Promise<{
   providers: ImageProviderCapability[];
   quota: StudioQuotaSettings;
   monthlyUsed: number;
 }> {
-  const [quota, monthlyUsed] = await Promise.all([
+  const [quota, monthlyUsed, dailyMap] = await Promise.all([
     getStudioQuotaConfig(idToken),
     getMonthlyUsageCount(idToken, options?.now, {
       performedByEmail: options?.performedByEmail,
       deps: options?.monthlyUsageDeps,
     }),
+    getDailyProviderUsageMap(idToken, options?.now, { deps: options?.dailyQuotaDeps }),
   ]);
 
   const quotaExhausted = monthlyUsed >= quota.monthlyLimit;
   const providers = ALL_IMAGE_ADAPTERS.map((adapter) =>
-    resolveAdapterCapability(adapter, quota.allowPaidProviders, quotaExhausted),
+    resolveAdapterCapability(
+      adapter,
+      quota.allowPaidProviders,
+      quotaExhausted,
+      buildDailyInfoForAdapter(adapter, dailyMap),
+    ),
   );
 
   return { providers, quota, monthlyUsed };
@@ -414,11 +696,6 @@ export interface StudioCapabilitiesSafeResult {
   quotaStatusCode: number | null;
 }
 
-/**
- * Devolve sempre a matriz completa de providers/modelos para diagnóstico na UI,
- * separando falhas de leitura/inicialização do contador mensal (sem esconder os modelos nem abrir geração).
- * Os endpoints de geração continuam estritamente bloqueados via enforceStudioQuotaGate (503).
- */
 export async function listStudioCapabilitiesSafe(
   idToken: string,
   deps?: {
@@ -426,7 +703,9 @@ export async function listStudioCapabilitiesSafe(
     now?: Date;
     getQuota?: (token: string) => Promise<StudioQuotaSettings>;
     getMonthlyUsed?: (token: string) => Promise<number>;
+    getDailyUsageMap?: (token: string) => Promise<DailyProviderUsageMap>;
     monthlyUsageDeps?: MonthlyUsageDeps;
+    dailyQuotaDeps?: DailyQuotaDeps;
   },
 ): Promise<StudioCapabilitiesSafeResult> {
   const getQuota = deps?.getQuota ?? getStudioQuotaConfig;
@@ -438,9 +717,18 @@ export async function listStudioCapabilitiesSafe(
         deps: deps?.monthlyUsageDeps,
       }));
 
-  const [quotaResult, countResult] = await Promise.allSettled([
+  const hasMockedQuotaDeps = Boolean(deps?.getQuota || deps?.getMonthlyUsed || deps?.monthlyUsageDeps);
+  const getDailyMap =
+    deps?.getDailyUsageMap ??
+    (hasMockedQuotaDeps && !deps?.dailyQuotaDeps
+      ? async () => ({ counts: {}, blockedReasons: {} })
+      : (token: string) =>
+          getDailyProviderUsageMap(token, deps?.now, { deps: deps?.dailyQuotaDeps }));
+
+  const [quotaResult, countResult, dailyResult] = await Promise.allSettled([
     getQuota(idToken),
     getMonthlyUsed(idToken),
+    getDailyMap(idToken),
   ]);
 
   const quota =
@@ -449,6 +737,8 @@ export async function listStudioCapabilitiesSafe(
       : { ...DEFAULT_STUDIO_QUOTA, allowPaidProviders: false };
 
   const monthlyUsed = countResult.status === 'fulfilled' ? countResult.value : null;
+  const dailyMap: DailyProviderUsageMap =
+    dailyResult.status === 'fulfilled' ? dailyResult.value : { counts: {}, blockedReasons: {} };
   const errors: string[] = [];
 
   if (quotaResult.status === 'rejected') {
@@ -457,12 +747,20 @@ export async function listStudioCapabilitiesSafe(
   if (countResult.status === 'rejected') {
     errors.push(formatSafeErrorDetail(countResult.reason));
   }
+  if (dailyResult.status === 'rejected') {
+    errors.push(formatSafeErrorDetail(dailyResult.reason));
+  }
 
   const quotaAvailable = errors.length === 0 && monthlyUsed !== null;
   const quotaExhausted = quotaAvailable ? monthlyUsed >= quota.monthlyLimit : false;
 
   const providers = ALL_IMAGE_ADAPTERS.map((adapter) =>
-    resolveAdapterCapability(adapter, quota.allowPaidProviders, quotaExhausted),
+    resolveAdapterCapability(
+      adapter,
+      quota.allowPaidProviders,
+      quotaExhausted,
+      buildDailyInfoForAdapter(adapter, dailyMap),
+    ),
   );
 
   return {
@@ -483,14 +781,6 @@ export interface QuotaGateDecision {
   monthlyUsed?: number;
 }
 
-/**
- * Verificação única e fail-closed antes de QUALQUER chamada a provider IA:
- * - Se não for possível ler studioConfig/settings → bloqueia (503 fail-closed).
- * - Se allowPaidProviders === false e pricingMode === 'paid_per_use' → bloqueia (402) sem consumir quota.
- * - Reserva atomicamente (+1) no contador studioConfig/usage-YYYY-MM dentro de transação:
- *   - se >= monthlyLimit → bloqueia (429) e regista log (sem fallback pago);
- *   - se leitura ou escrita do contador falhar → bloqueia (503 fail-closed).
- */
 export async function enforceStudioQuotaGate(params: {
   idToken: string;
   providerId: ImageProviderId;
