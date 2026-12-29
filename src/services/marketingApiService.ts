@@ -49,6 +49,27 @@ function extractApiErrorText(value: unknown, fallback: string): string {
   return fallback;
 }
 
+async function parseApiJsonResponse<T>(res: Response, endpointLabel: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    return {} as T;
+  }
+  const looksLikeHtml = /^\s*<!doctype|^\s*<html/i.test(rawText);
+  if (looksLikeHtml || !contentType.includes('application/json')) {
+    throw new Error(
+      `HTTP ${res.status}: resposta não-JSON do servidor (${endpointLabel}). Verifique se o Worker está atualizado e a servir rotas /api.`,
+    );
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    throw new Error(
+      `HTTP ${res.status}: resposta não-JSON inválida do servidor (${endpointLabel}).`,
+    );
+  }
+}
+
 export async function fetchStudioProvidersAdmin(): Promise<{
   providers: ImageProviderCapability[];
   quota: StudioQuotaSettings;
@@ -58,14 +79,14 @@ export async function fetchStudioProvidersAdmin(): Promise<{
 }> {
   const headers = await getBearerHeader();
   const res = await fetch(getApiUrl('/api/studio/providers'), { headers });
-  const data = (await res.json().catch(() => ({}))) as {
+  const data = await parseApiJsonResponse<{
     providers?: ImageProviderCapability[];
     quota?: StudioQuotaSettings;
     monthlyUsed?: number | null;
     quotaAvailable?: boolean;
     quotaError?: unknown;
     error?: unknown;
-  };
+  }>(res, 'GET /api/studio/providers');
   if (!Array.isArray(data.providers) || !data.quota) {
     throw new Error(
       extractApiErrorText(data.error ?? data.quotaError, 'Erro ao carregar matriz de providers do estúdio.'),
@@ -107,7 +128,7 @@ export async function runProviderHealthCheckAdmin(params: {
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await parseApiJsonResponse<{
     ok?: boolean;
     providerId?: ImageProviderId;
     modelId?: string;
@@ -116,7 +137,7 @@ export async function runProviderHealthCheckAdmin(params: {
     durationMs?: number;
     message?: string;
     error?: string;
-  };
+  }>(res, 'POST /api/studio/providers/health');
   if (!res.ok && typeof data.ok !== 'boolean') {
     throw new Error(data.error ?? 'Falha ao testar ligação com o provider.');
   }
@@ -143,11 +164,11 @@ export async function analyzeProductPhotoStudio(params: {
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await parseApiJsonResponse<{
     analysis?: AiProductAnalysis;
     durationMs?: number;
     error?: string;
-  };
+  }>(res, 'POST /api/studio/analyze');
   if (!res.ok || !data.analysis) {
     throw new Error(data.error ?? 'Erro ao analisar a fotografia da peça.');
   }
@@ -180,7 +201,7 @@ export async function editProductPhotoStudio(params: {
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await parseApiJsonResponse<{
     dataUrl?: string;
     mimeType?: string;
     providerId?: ImageProviderId;
@@ -188,7 +209,7 @@ export async function editProductPhotoStudio(params: {
     durationMs?: number;
     note?: string;
     error?: string;
-  };
+  }>(res, 'POST /api/studio/edit');
   if (!res.ok || !data.dataUrl) {
     throw new Error(data.error ?? 'Erro ao processar edição de imagem.');
   }
@@ -214,12 +235,12 @@ export async function requestMarketingCopy(params: {
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await response.json()) as {
+  const data = await parseApiJsonResponse<{
     headline?: string;
     caption?: string;
     cta?: string;
     error?: string;
-  };
+  }>(response, 'POST /api/marketing/generate-copy');
   if (!response.ok || !data.headline || !data.caption) {
     throw new Error(data.error ?? 'Erro ao gerar texto de campanha.');
   }
@@ -242,11 +263,11 @@ export async function requestMarketingAiImage(params: {
     headers,
     body: JSON.stringify(params),
   });
-  const data = (await response.json()) as {
+  const data = await parseApiJsonResponse<{
     dataUrl?: string;
     mimeType?: string;
     error?: string;
-  };
+  }>(response, 'POST /api/marketing/generate-image');
   if (!response.ok || !data.dataUrl) {
     throw new Error(
       data.error ??

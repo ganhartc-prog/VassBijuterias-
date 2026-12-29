@@ -29,20 +29,66 @@ function isCloudflareConfigured(): boolean {
   return hasCloudflareAiBinding() || hasCloudflareRestCredentials();
 }
 
+function buildMultipartPayload(form: FormData): {
+  body: ReadableStream<Uint8Array> | null;
+  contentType: string;
+} {
+  const req = new Request('http://workers-ai.local/run', {
+    method: 'POST',
+    body: form,
+  });
+  return {
+    body: req.body,
+    contentType: req.headers.get('content-type') || 'multipart/form-data',
+  };
+}
+
+function detectImageMime(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return 'image/png';
+}
+
 async function normalizeCloudflareAiOutputToDataUrl(result: unknown): Promise<{
   dataUrl: string;
   mimeType: string;
 }> {
   if (result instanceof Uint8Array) {
+    const mimeType = detectImageMime(result);
     return {
-      dataUrl: `data:image/png;base64,${Buffer.from(result).toString('base64')}`,
-      mimeType: 'image/png',
+      dataUrl: `data:${mimeType};base64,${Buffer.from(result).toString('base64')}`,
+      mimeType,
     };
   }
   if (result instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(result);
+    const mimeType = detectImageMime(bytes);
     return {
-      dataUrl: `data:image/png;base64,${Buffer.from(new Uint8Array(result)).toString('base64')}`,
-      mimeType: 'image/png',
+      dataUrl: `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}`,
+      mimeType,
     };
   }
   if (typeof ReadableStream !== 'undefined' && result instanceof ReadableStream) {
@@ -63,75 +109,90 @@ async function normalizeCloudflareAiOutputToDataUrl(result: unknown): Promise<{
       merged.set(c, offset);
       offset += c.byteLength;
     }
+    const mimeType = detectImageMime(merged);
     return {
-      dataUrl: `data:image/png;base64,${Buffer.from(merged).toString('base64')}`,
-      mimeType: 'image/png',
+      dataUrl: `data:${mimeType};base64,${Buffer.from(merged).toString('base64')}`,
+      mimeType,
     };
   }
   if (result && typeof result === 'object' && 'image' in result) {
     const imgVal = (result as { image?: unknown }).image;
     if (typeof imgVal === 'string' && imgVal.length > 0) {
+      const isDataUrl = imgVal.startsWith('data:');
+      const mimeType = isDataUrl
+        ? (imgVal.slice(5).split(';')[0] || 'image/png')
+        : 'image/png';
       return {
-        dataUrl: imgVal.startsWith('data:') ? imgVal : `data:image/png;base64,${imgVal}`,
-        mimeType: 'image/png',
+        dataUrl: isDataUrl ? imgVal : `data:${mimeType};base64,${imgVal}`,
+        mimeType,
       };
     }
   }
   throw new Error('Cloudflare Workers AI (binding env.AI) não devolveu dados de imagem.');
 }
 
+function extractCloudflareErrorInfo(err: unknown): { statusCode?: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || 'Erro Cloudflare Workers AI.');
+  const statusMatch = raw.match(/\b(400|401|402|403|404|410|429|500|502|503)\b/);
+  const statusCode = statusMatch ? Number(statusMatch[1]) : undefined;
+  return { statusCode, message: raw.slice(0, 320) };
+}
+
 export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
   {
     providerId: 'cloudflare',
     providerLabel: 'Cloudflare Workers AI',
-    modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
-    modelLabel: 'SD 1.5 Img2Img (Workers AI)',
+    modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+    modelLabel: 'FLUX.2-klein-4B (Workers AI)',
     supportsImageInput: true,
     supportsImageEditing: true,
     supportsMask: false,
-    supportsMultipleReferences: false,
+    supportsMultipleReferences: true,
     maxImageSizeBytes: 4 * 1024 * 1024,
     pricingMode: 'free_tier',
-    pricingNote: 'Inclui até 10.000 Neurons gratuitos por dia no Cloudflare Workers AI Free Tier (sem fallback pago).',
+    pricingNote:
+      'Substituto oficial do SD 1.5 Img2Img no Workers AI (4 passos fixos, menor consumo de Neurons no Free Tier 10.000/dia; sem fallback pago).',
     verifiedStatusNote:
-      'Usa o binding nativo env.AI quando disponível no Worker, com fallback REST por CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN. Valide sempre a preservação da bijuteria.',
+      'Usa o binding nativo env.AI com multipart/form-data (input_image_0) e fallback REST por CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN. Valide sempre a preservação da bijuteria.',
     isConfigured: isCloudflareConfigured,
     isVerifiedModel: true,
     async editImage(req: EditImageRequest): Promise<EditImageResult> {
       const startedAt = Date.now();
-      const rawBytes = Array.from(Buffer.from(req.imageBase64, 'base64'));
       const prompt = [
-        `Keep the exact original jewelry in the center intact without changing its shape, stones or color.`,
-        `Place it naturally in luxury backdrop (${req.sceneName}): ${req.sceneHint}`,
+        'Keep the exact original jewelry intact without changing its shape, stones, metal tone or proportions.',
+        `Place it naturally in a refined studio backdrop (${req.sceneName}): ${req.sceneHint}`,
         req.artisticDirection,
       ]
         .filter(Boolean)
         .join(' ')
         .slice(0, 900);
 
-      // Preferência: binding nativo [ai] binding = "AI" no Worker (sem precisar de token REST)
+      const form = new FormData();
+      form.append('prompt', prompt);
+      form.append('width', '1024');
+      form.append('height', '1024');
+      const imgBytes = new Uint8Array(Buffer.from(req.imageBase64, 'base64'));
+      const ext =
+        req.mimeType === 'image/jpeg' ? 'jpg' : req.mimeType === 'image/webp' ? 'webp' : 'png';
+      form.append('input_image_0', new Blob([imgBytes], { type: req.mimeType }), `piece.${ext}`);
+
       if (activeCloudflareAiBinding) {
+        const multipart = buildMultipartPayload(form);
         const aiResult = await activeCloudflareAiBinding.run(
-          '@cf/runwayml/stable-diffusion-v1-5-img2img',
-          {
-            prompt,
-            image: rawBytes,
-            strength: 0.35,
-            num_steps: 20,
-          },
+          '@cf/black-forest-labs/flux-2-klein-4b',
+          { multipart },
         );
         const normalized = await normalizeCloudflareAiOutputToDataUrl(aiResult);
         return {
           dataUrl: normalized.dataUrl,
           mimeType: normalized.mimeType,
           providerId: 'cloudflare',
-          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          modelId: '@cf/black-forest-labs/flux-2-klein-4b',
           durationMs: Date.now() - startedAt,
-          note: 'Processado via binding Cloudflare Workers AI (env.AI). Valide cuidadosamente na Fase D.',
+          note: 'Processado via binding Cloudflare Workers AI (env.AI, FLUX.2-klein-4B multipart). Valide cuidadosamente na Fase D.',
         };
       }
 
-      // Fallback REST apenas por nomes de variável de ambiente do servidor
       const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
       const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
       if (!accountId || !apiToken) {
@@ -140,26 +201,20 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
         );
       }
 
-      const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`;
+      const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`;
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiToken}`,
-          'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          prompt,
-          image: rawBytes,
-          strength: 0.35,
-          num_steps: 20,
-        }),
+        body: form,
         signal: AbortSignal.timeout(45000),
       });
 
       if (!response.ok) {
         const errText = (await response.text()).slice(0, 260);
         throw new Error(
-          `Cloudflare Workers AI devolveu HTTP ${response.status}: ${errText || 'erro ao executar img2img.'}`,
+          `Cloudflare Workers AI (flux-2-klein-4b) devolveu HTTP ${response.status}: ${errText || 'erro ao executar edição.'}`,
         );
       }
 
@@ -177,79 +232,120 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
             dataUrl: `data:image/png;base64,${parsed.result.image}`,
             mimeType: 'image/png',
             providerId: 'cloudflare',
-            modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+            modelId: '@cf/black-forest-labs/flux-2-klein-4b',
             durationMs: Date.now() - startedAt,
-            note: 'Processado via Cloudflare Workers AI REST (img2img). Valide cuidadosamente na Fase D.',
+            note: 'Processado via Cloudflare Workers AI REST (FLUX.2-klein-4B multipart). Valide cuidadosamente na Fase D.',
           };
         }
         throw new Error('Cloudflare Workers AI não devolveu dados de imagem.');
       }
 
-      const outBuf = Buffer.from(await response.arrayBuffer());
-      const outMime = contentType.split(';')[0] || 'image/png';
+      const outBytes = new Uint8Array(await response.arrayBuffer());
+      const outMime = contentType.split(';')[0] || detectImageMime(outBytes);
       return {
-        dataUrl: `data:${outMime};base64,${outBuf.toString('base64')}`,
+        dataUrl: `data:${outMime};base64,${Buffer.from(outBytes).toString('base64')}`,
         mimeType: outMime,
         providerId: 'cloudflare',
-        modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+        modelId: '@cf/black-forest-labs/flux-2-klein-4b',
         durationMs: Date.now() - startedAt,
-        note: 'Processado via Cloudflare Workers AI REST (img2img). Valide cuidadosamente na Fase D.',
+        note: 'Processado via Cloudflare Workers AI REST (FLUX.2-klein-4B multipart). Valide cuidadosamente na Fase D.',
       };
     },
     async healthCheck(): Promise<HealthCheckResult> {
       const startedAt = Date.now();
-      if (hasCloudflareAiBinding()) {
-        return {
-          ok: true,
-          providerId: 'cloudflare',
-          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
-          configured: true,
-          statusCode: 200,
-          durationMs: Date.now() - startedAt,
-          message:
-            'Binding nativo Cloudflare Workers AI (env.AI) ligado ao Worker — sem chamada de inferência nem consumo de Neurons.',
-        };
+      const form = new FormData();
+      form.append('prompt', 'plain warm cream minimalist studio background');
+      form.append('width', '512');
+      form.append('height', '512');
+
+      if (activeCloudflareAiBinding) {
+        try {
+          const multipart = buildMultipartPayload(form);
+          const aiResult = await activeCloudflareAiBinding.run(
+            '@cf/black-forest-labs/flux-2-klein-4b',
+            { multipart },
+          );
+          await normalizeCloudflareAiOutputToDataUrl(aiResult);
+          return {
+            ok: true,
+            providerId: 'cloudflare',
+            modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+            configured: true,
+            statusCode: 200,
+            durationMs: Date.now() - startedAt,
+            message:
+              'Chamada mínima real via binding env.AI (FLUX.2-klein-4B, 512x512) concluída com sucesso.',
+          };
+        } catch (err) {
+          const info = extractCloudflareErrorInfo(err);
+          return {
+            ok: false,
+            providerId: 'cloudflare',
+            modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+            configured: true,
+            statusCode: info.statusCode,
+            durationMs: Date.now() - startedAt,
+            message: `Erro Workers AI (env.AI): ${info.message}`,
+          };
+        }
       }
+
       const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
       const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
       if (!accountId || !apiToken) {
         return {
           ok: false,
           providerId: 'cloudflare',
-          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          modelId: '@cf/black-forest-labs/flux-2-klein-4b',
           configured: false,
           durationMs: Date.now() - startedAt,
           message:
             'Binding env.AI ausente e CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN em falta no servidor.',
         };
       }
+
       try {
         const res = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?per_page=1`,
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`,
           {
+            method: 'POST',
             headers: { Authorization: `Bearer ${apiToken}` },
-            signal: AbortSignal.timeout(10000),
+            body: form,
+            signal: AbortSignal.timeout(30000),
           },
         );
+        if (!res.ok) {
+          const errText = (await res.text()).slice(0, 260);
+          return {
+            ok: false,
+            providerId: 'cloudflare',
+            modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+            configured: true,
+            statusCode: res.status,
+            durationMs: Date.now() - startedAt,
+            message: `Cloudflare Workers AI devolveu HTTP ${res.status}: ${errText || 'erro ao testar flux-2-klein-4b.'}`,
+          };
+        }
         return {
-          ok: res.ok,
+          ok: true,
           providerId: 'cloudflare',
-          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          modelId: '@cf/black-forest-labs/flux-2-klein-4b',
           configured: true,
           statusCode: res.status,
           durationMs: Date.now() - startedAt,
-          message: res.ok
-            ? 'Credenciais REST Cloudflare Workers AI válidas e catálogo acessível (fallback sem binding env.AI).'
-            : `Cloudflare devolveu HTTP ${res.status} ao verificar Workers AI.`,
+          message:
+            'Chamada mínima real REST (FLUX.2-klein-4B, 512x512) concluída com sucesso.',
         };
       } catch (err) {
+        const info = extractCloudflareErrorInfo(err);
         return {
           ok: false,
           providerId: 'cloudflare',
-          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          modelId: '@cf/black-forest-labs/flux-2-klein-4b',
           configured: true,
+          statusCode: info.statusCode,
           durationMs: Date.now() - startedAt,
-          message: err instanceof Error ? err.message : 'Erro ao contactar Cloudflare Workers AI.',
+          message: info.message,
         };
       }
     },
@@ -257,29 +353,35 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
   {
     providerId: 'cloudflare',
     providerLabel: 'Cloudflare Workers AI',
-    modelId: '@cf/black-forest-labs/flux-2-klein-4b',
-    modelLabel: 'FLUX.2-klein-4B (Workers AI)',
-    supportsImageInput: false,
-    supportsImageEditing: false,
+    modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+    modelLabel: 'SD 1.5 Img2Img (Descontinuado)',
+    supportsImageInput: true,
+    supportsImageEditing: true,
     supportsMask: false,
     supportsMultipleReferences: false,
     maxImageSizeBytes: 4 * 1024 * 1024,
     pricingMode: 'unverified',
-    pricingNote: 'Disponibilidade e suporte de edição de imagem não confirmados na conta Cloudflare.',
-    verifiedStatusNote: 'Modelo não verificado para edição com preservação da bijuteria — desativado até confirmação.',
+    pricingNote:
+      'Descontinuado pela Cloudflare em 20/11/2026 (HTTP 410 Gone, código 5028). Substituto recomendado: @cf/black-forest-labs/flux-2-klein-4b.',
+    verifiedStatusNote:
+      'Modelo retirado de serviço pela Cloudflare Workers AI em 20/11/2026. Marcado como não verificado para não aparecer como disponível nem desperdiçar quota.',
     isConfigured: isCloudflareConfigured,
     isVerifiedModel: false,
     async editImage(): Promise<EditImageResult> {
-      throw new Error('FLUX.2-klein-4B em Workers AI não está verificado para edição com preservação.');
+      throw new Error(
+        'O modelo @cf/runwayml/stable-diffusion-v1-5-img2img foi descontinuado pela Cloudflare em 20/11/2026 (HTTP 410 Gone, código 5028). Utilize @cf/black-forest-labs/flux-2-klein-4b.',
+      );
     },
     async healthCheck(): Promise<HealthCheckResult> {
       return {
         ok: false,
         providerId: 'cloudflare',
-        modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+        modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
         configured: isCloudflareConfigured(),
+        statusCode: 410,
         durationMs: 0,
-        message: 'Identificador não verificado no catálogo público de edição Cloudflare Workers AI.',
+        message:
+          'Descontinuado pela Cloudflare Workers AI em 20/11/2026 (HTTP 410 Gone, código 5028). Utilize @cf/black-forest-labs/flux-2-klein-4b (Free Tier, multipart/form-data).',
       };
     },
   },

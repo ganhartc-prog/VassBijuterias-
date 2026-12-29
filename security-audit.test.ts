@@ -12,7 +12,11 @@ import {
   createVassApp,
   isValidEntityId,
 } from './server.ts';
-import { handleStudioProviders, resolveAllowedCorsOrigin } from './src/backend/vassApiCore.ts';
+import {
+  handleStudioProviders,
+  handleStudioProvidersHealth,
+  resolveAllowedCorsOrigin,
+} from './src/backend/vassApiCore.ts';
 import { formatSafeErrorDetail } from './src/backend/firestoreRest.ts';
 import {
   CLOUDFLARE_IMAGE_ADAPTERS,
@@ -351,6 +355,11 @@ async function runSecurityAuditTests(): Promise<void> {
         healthRes.headers.get('cross-origin-opener-policy'),
         'same-origin-allow-popups',
       );
+      const missingExpressRes = await fetch(`${baseUrl}/api/inexistente`);
+      assert.equal(missingExpressRes.status, 404);
+      assert.match(missingExpressRes.headers.get('content-type') ?? '', /application\/json/i);
+      const missingExpressBody = (await missingExpressRes.json()) as { error?: string };
+      assert.ok(missingExpressBody.error);
 
       const uploadStaticRes = await fetch(`${baseUrl}${savedMedia.publicUrl}`);
       assert.equal(uploadStaticRes.status, 200);
@@ -899,11 +908,25 @@ async function runSecurityAuditTests(): Promise<void> {
     );
     assert.equal(freeQuotaExhaustedCap.availability, 'quota_exhausted');
 
-    // 9f. Cloudflare Workers AI binding (env.AI) + fallback limpo
+    // 9f. Cloudflare Workers AI binding (env.AI): SD 1.5 marcado não verificado (HTTP 410) e FLUX.2-klein-4B ativo (chamada real multipart)
     const sd15Adapter = CLOUDFLARE_IMAGE_ADAPTERS.find(
       (a) => a.modelId === '@cf/runwayml/stable-diffusion-v1-5-img2img',
     );
+    const fluxKlein4bAdapter = CLOUDFLARE_IMAGE_ADAPTERS.find(
+      (a) => a.modelId === '@cf/black-forest-labs/flux-2-klein-4b',
+    );
     assert.ok(sd15Adapter);
+    assert.ok(fluxKlein4bAdapter);
+    assert.equal(sd15Adapter.isVerifiedModel, false, 'SD 1.5 descontinuado deve estar não verificado');
+    const sd15Hc = await sd15Adapter.healthCheck();
+    assert.equal(sd15Hc.ok, false);
+    assert.equal(sd15Hc.statusCode, 410);
+    assert.match(sd15Hc.message, /flux-2-klein-4b/);
+
+    assert.equal(fluxKlein4bAdapter.isVerifiedModel, true);
+    assert.equal(fluxKlein4bAdapter.supportsImageEditing, true);
+    assert.equal(fluxKlein4bAdapter.pricingMode, 'free_tier');
+
     const prevCfAcct = process.env.CLOUDFLARE_ACCOUNT_ID;
     const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
     delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -911,30 +934,31 @@ async function runSecurityAuditTests(): Promise<void> {
     let aiRunCalls = 0;
     try {
       setCloudflareAiBinding({
-        async run(model) {
+        async run(model, inputs) {
           aiRunCalls += 1;
-          assert.equal(model, '@cf/runwayml/stable-diffusion-v1-5-img2img');
+          assert.equal(model, '@cf/black-forest-labs/flux-2-klein-4b');
+          assert.ok(inputs && typeof inputs === 'object' && 'multipart' in inputs);
           return new Uint8Array(validPngBuffer);
         },
       });
       assert.equal(hasCloudflareAiBinding(), true);
-      assert.equal(sd15Adapter.isConfigured(), true);
-      const hc = await sd15Adapter.healthCheck();
+      assert.equal(fluxKlein4bAdapter.isConfigured(), true);
+      const hc = await fluxKlein4bAdapter.healthCheck();
       assert.equal(hc.ok, true);
-      assert.equal(aiRunCalls, 0, 'healthCheck do binding env.AI não deve invocar run()');
-      const edited = await sd15Adapter.editImage({
+      assert.equal(aiRunCalls, 1, 'healthCheck de provider disponível deve executar 1 chamada mínima real');
+      const edited = await fluxKlein4bAdapter.editImage({
         imageBase64: validPngBuffer.toString('base64'),
         mimeType: 'image/png',
         sceneName: 'Champagne',
         sceneHint: 'Luz quente',
         artisticDirection: 'Editorial minimalista',
       });
-      assert.equal(aiRunCalls, 1);
+      assert.equal(aiRunCalls, 2);
       assert.match(edited.dataUrl, /^data:image\/png;base64,/);
 
       setCloudflareAiBinding(null);
       assert.equal(hasCloudflareAiBinding(), false);
-      assert.equal(sd15Adapter.isConfigured(), false);
+      assert.equal(fluxKlein4bAdapter.isConfigured(), false);
     } finally {
       setCloudflareAiBinding(null);
       if (prevCfAcct !== undefined) process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcct;
@@ -1276,6 +1300,126 @@ async function runSecurityAuditTests(): Promise<void> {
       },
     });
     assert.equal(raceCount, 3);
+
+    // 9l. Paridade de routing Worker + Express: todas as rotas /api devolvem JSON, /api/inexistente devolve JSON 404, /admin continua SPA HTML, e health-check env.AI reserva slot + audita erro sanitizado
+    resetWorkerRateLimitsForTests();
+    const apiGetRoutes = ['/api/health', '/api/studio/providers'];
+    for (const route of apiGetRoutes) {
+      const r = await cloudflareWorker.fetch(
+        new Request(`${sampleStoreOrigin}${route}`, { method: 'GET' }),
+        { ASSETS: mockAssetsBinding },
+      );
+      assert.match(r.headers.get('content-type') ?? '', /application\/json/i, `${route} deve devolver JSON`);
+      await r.json();
+    }
+    const apiPostRoutes = [
+      '/api/studio/providers/health',
+      '/api/studio/analyze',
+      '/api/studio/edit',
+      '/api/marketing/generate-copy',
+      '/api/marketing/generate-image',
+    ];
+    for (const route of apiPostRoutes) {
+      const r = await cloudflareWorker.fetch(
+        new Request(`${sampleStoreOrigin}${route}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        }),
+        { ASSETS: mockAssetsBinding },
+      );
+      assert.equal(r.status, 401, `${route} sem auth deve devolver 401`);
+      assert.match(r.headers.get('content-type') ?? '', /application\/json/i, `${route} deve devolver JSON`);
+      await r.json();
+    }
+    const missingGetApi = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/inexistente`, { method: 'GET' }),
+      { ASSETS: mockAssetsBinding },
+    );
+    assert.equal(missingGetApi.status, 404);
+    assert.match(missingGetApi.headers.get('content-type') ?? '', /application\/json/i);
+    const missingGetBody = (await missingGetApi.json()) as { error?: string };
+    assert.ok(missingGetBody.error);
+
+    const missingPostApi = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/inexistente`, { method: 'POST' }),
+      { ASSETS: mockAssetsBinding },
+    );
+    assert.equal(missingPostApi.status, 404);
+    assert.match(missingPostApi.headers.get('content-type') ?? '', /application\/json/i);
+
+    const adminSpaRes = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/admin`, { method: 'GET' }),
+      {
+        ASSETS: {
+          fetch: async () =>
+            new Response('<!doctype html><html><body>VASS Admin</body></html>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            }),
+        },
+      },
+    );
+    assert.equal(adminSpaRes.status, 200);
+    assert.match(adminSpaRes.headers.get('content-type') ?? '', /text\/html/i);
+
+    // Health-check de provider disponível via env.AI: reserva slot, chama run() 1x, audita e devolve JSON sanitizado em erro 410/5028
+    let healthReserveCalls = 0;
+    let healthLogCalls = 0;
+    let healthAiCalls = 0;
+    try {
+      setCloudflareAiBinding({
+        async run() {
+          healthAiCalls += 1;
+          throw new Error('5028: HTTP 410 model unavailable Bearer eyJhbGciOiJSUzI1NiJ9.secret.token');
+        },
+      });
+      const hcOut = await handleStudioProvidersHealth(
+        {
+          uid: 'admin-1',
+          email: 'rotaao.inc@gmail.com',
+          emailVerified: true,
+          idToken: 'fake-admin-token',
+        },
+        {
+          providerId: 'cloudflare',
+          modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+        },
+        {
+          quotaDeps: {
+            getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+            reserveSlot: async () => {
+              healthReserveCalls += 1;
+              return { allowed: true, previousUsed: 0, newUsed: 1 };
+            },
+            writeLog: async () => {},
+          },
+          writeLog: async () => {
+            healthLogCalls += 1;
+          },
+        },
+      );
+      assert.equal(hcOut.status, 200);
+      assert.equal(healthReserveCalls, 1, 'Health-check via env.AI deve reservar slot mensal');
+      assert.equal(healthAiCalls, 1, 'Health-check via env.AI deve executar 1 chamada mínima real');
+      assert.equal(healthLogCalls, 1, 'Health-check deve registar auditoria');
+      const hcData = hcOut.data as { ok: boolean; statusCode?: number; message: string };
+      assert.equal(hcData.ok, false);
+      assert.equal(hcData.statusCode, 410);
+      assert.match(hcData.message, /5028/);
+      assert.ok(!/eyJhbGci/.test(hcData.message), 'Mensagem sanitizada não pode expor tokens');
+    } finally {
+      setCloudflareAiBinding(null);
+    }
+
+    // Garante que o cliente UI trata respostas HTML/não-JSON sem rebentar com "Unexpected token '<'"
+    const marketingApiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/services/marketingApiService.ts'),
+      'utf-8',
+    );
+    assert.match(marketingApiSrc, /parseApiJsonResponse/);
+    assert.match(marketingApiSrc, /resposta não-JSON do servidor/);
+    resetWorkerRateLimitsForTests();
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

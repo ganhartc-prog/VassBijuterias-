@@ -1,4 +1,3 @@
-import { hasCloudflareAiBinding } from './aiProviders/cloudflareAdapter.ts';
 import { analyzeJewelryWithGemini } from './aiProviders/geminiAdapter.ts';
 import {
   enforceStudioQuotaGate,
@@ -1353,6 +1352,10 @@ export async function handleStudioProviders(
 export async function handleStudioProvidersHealth(
   user: VerifiedUser,
   rawBody: unknown,
+  deps?: {
+    quotaDeps?: Parameters<typeof enforceStudioQuotaGate>[0]['deps'];
+    writeLog?: typeof writeAiUsageLogRest;
+  },
 ): Promise<ApiActionResult> {
   const startedAt = Date.now();
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as {
@@ -1361,6 +1364,7 @@ export async function handleStudioProvidersHealth(
   };
   const providerId = sanitize(body.providerId, 40) as ImageProviderId;
   const modelId = sanitize(body.modelId, 120);
+  const writeLog = deps?.writeLog ?? writeAiUsageLogRest;
 
   const adapter = findAdapter(providerId, modelId);
   if (!adapter) {
@@ -1370,7 +1374,9 @@ export async function handleStudioProvidersHealth(
   if (adapter.quotaBlockedReason) {
     let quota;
     try {
-      quota = await getStudioQuotaConfig(user.idToken);
+      quota = deps?.quotaDeps?.getQuota
+        ? await deps.quotaDeps.getQuota(user.idToken)
+        : await getStudioQuotaConfig(user.idToken);
     } catch (err) {
       return { status: 503, data: { error: formatSafeErrorDetail(err) } };
     }
@@ -1390,10 +1396,7 @@ export async function handleStudioProvidersHealth(
     }
   }
 
-  const willCallExternalProvider =
-    adapter.isVerifiedModel &&
-    adapter.isConfigured() &&
-    !(adapter.providerId === 'cloudflare' && hasCloudflareAiBinding());
+  const willCallExternalProvider = adapter.isVerifiedModel && adapter.isConfigured();
 
   if (willCallExternalProvider) {
     const gate = await enforceStudioQuotaGate({
@@ -1406,6 +1409,7 @@ export async function handleStudioProvidersHealth(
       performedByEmail: user.email,
       startedAt,
       reserveSlot: true,
+      deps: deps?.quotaDeps,
     });
     if (!gate.allowed) {
       return { status: gate.status ?? 429, data: { error: gate.error } };
@@ -1421,14 +1425,34 @@ export async function handleStudioProvidersHealth(
       performedByEmail: user.email,
       startedAt,
       reserveSlot: false,
+      deps: deps?.quotaDeps,
     });
     if (!gate.allowed) {
       return { status: gate.status ?? 402, data: { error: gate.error } };
     }
   }
 
-  const health = await adapter.healthCheck();
-  await writeAiUsageLogRest({
+  let health;
+  try {
+    const rawHealth = await adapter.healthCheck();
+    health = {
+      ...rawHealth,
+      message: redactSensitiveErrorMessage(rawHealth.message || 'Sem resposta detalhada.'),
+    };
+  } catch (err) {
+    health = {
+      ok: false,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      configured: adapter.isConfigured(),
+      durationMs: Date.now() - startedAt,
+      message: redactSensitiveErrorMessage(
+        err instanceof Error ? err.message : 'Erro inesperado ao testar o provider.',
+      ),
+    };
+  }
+
+  await writeLog({
     idToken: user.idToken,
     providerId: adapter.providerId,
     modelId: adapter.modelId,

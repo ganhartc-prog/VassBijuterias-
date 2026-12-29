@@ -3,7 +3,7 @@ import {
   type CloudflareAiBinding,
 } from './backend/aiProviders/cloudflareAdapter.ts';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
-import { setFirebaseAppletConfig } from './backend/firestoreRest.ts';
+import { formatSafeErrorDetail, setFirebaseAppletConfig } from './backend/firestoreRest.ts';
 import {
   authenticateAdminUserFromHeader,
   authenticateVerifiedUserFromHeader,
@@ -533,11 +533,34 @@ async function handleStaticAssetRequest(request: Request, env: WorkerEnv): Promi
 
 export default {
   async fetch(request: Request, env: WorkerEnv = {}): Promise<Response> {
-    syncEdgeEnvToProcessEnv(env);
     const url = new URL(request.url);
-    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      return handleApiRequest(request, env);
+    const isApiRoute = url.pathname === '/api' || url.pathname.startsWith('/api/');
+
+    try {
+      syncEdgeEnvToProcessEnv(env);
+      if (isApiRoute) {
+        return await handleApiRequest(request, env);
+      }
+      return await handleStaticAssetRequest(request, env);
+    } catch (err) {
+      if (isApiRoute) {
+        const headers = buildApiSecurityAndCorsHeaders(request, env);
+        return jsonResponse(
+          500,
+          {
+            error: `Erro interno do servidor API: ${formatSafeErrorDetail(err)}`,
+            code: 'internal_error',
+          },
+          headers,
+        );
+      }
+      return new Response('Erro interno ao servir recurso.', {
+        status: 500,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
     }
-    return handleStaticAssetRequest(request, env);
   },
 };

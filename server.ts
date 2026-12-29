@@ -284,6 +284,10 @@ export async function createVassApp(options?: {
     res.status(out.status).json(out.data);
   });
 
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API não encontrado.' });
+  });
+
   const enableVite = options?.enableVite ?? true;
   if (enableVite) {
     const isProd = process.env.NODE_ENV === 'production';
