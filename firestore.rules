@@ -400,6 +400,19 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidStudioUsageCounter(data, configId) {
+      return configId.matches('^usage-20[0-9]{2}-(0[1-9]|1[0-2])$') &&
+      data.keys().hasAll(['id', 'monthKey', 'usedCount', 'updatedByEmail', 'updatedAt']) &&
+      data.keys().hasOnly(['id', 'monthKey', 'usedCount', 'updatedByEmail', 'updatedAt']) &&
+      data.id == configId &&
+      data.monthKey is string &&
+      data.monthKey.matches('^20[0-9]{2}-(0[1-9]|1[0-2])$') &&
+      configId == 'usage-' + data.monthKey &&
+      data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 5000 &&
+      isNonEmptyString(data.updatedByEmail, 160) &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidStoreSettings(data) {
       return data.keys().hasAll([
         'brandName', 'slogan', 'location', 'whatsapp', 'contactEmail',
@@ -717,16 +730,32 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin() &&
         isValidId(configId) &&
-        isValidStudioConfig(incoming(), configId) &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isValidStudioConfig(incoming(), configId) ||
+          (
+            isValidStudioUsageCounter(incoming(), configId) &&
+            incoming().usedCount >= 0 && incoming().usedCount <= 1
+          )
+        );
       allow update: if isAdmin() &&
         isValidId(configId) &&
-        isValidStudioConfig(incoming(), configId) &&
         incoming().id == existing().id &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'monthlyLimit', 'allowPaidProviders', 'maxImageUploadMb', 'updatedByEmail', 'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          (
+            isValidStudioConfig(incoming(), configId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'monthlyLimit', 'allowPaidProviders', 'maxImageUploadMb', 'updatedByEmail', 'updatedAt'
+            ])
+          ) ||
+          (
+            isValidStudioUsageCounter(incoming(), configId) &&
+            incoming().monthKey == existing().monthKey &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'usedCount', 'updatedByEmail', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if false;
     }
 

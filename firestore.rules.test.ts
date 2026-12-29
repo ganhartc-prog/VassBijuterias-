@@ -115,14 +115,15 @@ assert.match(rulesText, /'editedImageUrl'/);
 assert.match(rulesText, /'compositionStyle'/);
 assert.match(rulesText, /'isPrimaryProductPhoto'/);
 
-// 8. Regras explícitas para Marketing Studio (aiUsageLogs, studioConfig e campaigns)
+// 8. Regras explícitas para Marketing Studio (aiUsageLogs, studioConfig, usage-YYYY-MM e campaigns)
+assert.ok(rulesText.includes('function isValidStudioUsageCounter('), 'Missing helper: isValidStudioUsageCounter');
 assert.match(
   rulesText,
   /match \/aiUsageLogs\/\{logId\}\s*\{[\s\S]*allow get: if isValidId\(logId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*isValidAiUsageLog\(incoming\(\), logId\) &&[\s\S]*incoming\(\)\.performedByUid == request\.auth\.uid &&[\s\S]*incoming\(\)\.createdAt == request\.time;[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/,
 );
 assert.match(
   rulesText,
-  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*allow update: if isAdmin\(\) &&[\s\S]*allow delete: if false;/,
+  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*isValidStudioUsageCounter\(incoming\(\), configId\)[\s\S]*incoming\(\)\.usedCount == existing\(\)\.usedCount \+ 1[\s\S]*allow delete: if false;/,
 );
 assert.match(
   rulesText,

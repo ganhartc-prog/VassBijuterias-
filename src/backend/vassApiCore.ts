@@ -3,6 +3,7 @@ import { analyzeJewelryWithGemini } from './aiProviders/geminiAdapter.ts';
 import {
   enforceStudioQuotaGate,
   findAdapter,
+  getStudioQuotaConfig,
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
   writeAiUsageLogRest,
@@ -1243,21 +1244,8 @@ export async function handleMarketingGenerateImage(
       return { status: 400, data: { error: 'Dados do produto inválidos.' } };
     }
 
-    const gate = await enforceStudioQuotaGate({
-      idToken: user.idToken,
-      providerId: 'gemini',
-      modelId: 'gemini-3.1-flash-lite-image',
-      phase: 'edit',
-      pricingMode: 'free_quota_limited',
-      performedByUid: user.uid,
-      performedByEmail: user.email,
-      startedAt,
-    });
-    if (!gate.allowed || !gate.quota) {
-      return { status: gate.status ?? 429, data: { error: gate.error } };
-    }
-
-    if (!gate.quota.allowPaidProviders) {
+    const quota = await getStudioQuotaConfig(user.idToken);
+    if (!quota.allowPaidProviders) {
       await writeAiUsageLogRest({
         idToken: user.idToken,
         providerId: 'gemini',
@@ -1275,6 +1263,21 @@ export async function handleMarketingGenerateImage(
         status: 429,
         data: { error: 'Sem quota gratuita de imagem — bloqueado sem billing.' },
       };
+    }
+
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-3.1-flash-lite-image',
+      phase: 'edit',
+      pricingMode: 'free_quota_limited',
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+      reserveSlot: true,
+    });
+    if (!gate.allowed || !gate.quota) {
+      return { status: gate.status ?? 429, data: { error: gate.error } };
     }
 
     const allowedFormats = new Set(['square_1080', 'story_1080_1920', 'landscape_1200_628']);
@@ -1359,20 +1362,13 @@ export async function handleStudioProvidersHealth(
   }
 
   if (adapter.quotaBlockedReason) {
-    const gate = await enforceStudioQuotaGate({
-      idToken: user.idToken,
-      providerId: adapter.providerId,
-      modelId: adapter.modelId,
-      phase: 'health_check',
-      pricingMode: adapter.pricingMode,
-      performedByUid: user.uid,
-      performedByEmail: user.email,
-      startedAt,
-    });
-    if (!gate.allowed || !gate.quota) {
-      return { status: gate.status ?? 429, data: { error: gate.error } };
+    let quota;
+    try {
+      quota = await getStudioQuotaConfig(user.idToken);
+    } catch (err) {
+      return { status: 503, data: { error: formatSafeErrorDetail(err) } };
     }
-    if (!gate.quota.allowPaidProviders) {
+    if (!quota.allowPaidProviders) {
       return {
         status: 200,
         data: {
@@ -1403,6 +1399,7 @@ export async function handleStudioProvidersHealth(
       performedByUid: user.uid,
       performedByEmail: user.email,
       startedAt,
+      reserveSlot: true,
     });
     if (!gate.allowed) {
       return { status: gate.status ?? 429, data: { error: gate.error } };
@@ -1417,6 +1414,7 @@ export async function handleStudioProvidersHealth(
       performedByUid: user.uid,
       performedByEmail: user.email,
       startedAt,
+      reserveSlot: false,
     });
     if (!gate.allowed) {
       return { status: gate.status ?? 402, data: { error: gate.error } };
@@ -1556,27 +1554,17 @@ export async function handleStudioEdit(
   }
 
   try {
-    const gate = await enforceStudioQuotaGate({
-      idToken: user.idToken,
-      providerId: adapter.providerId,
-      modelId: adapter.modelId,
-      phase: 'edit',
-      pricingMode: adapter.pricingMode,
-      performedByUid: user.uid,
-      performedByEmail: user.email,
-      startedAt,
-    });
-    if (!gate.allowed || !gate.quota) {
-      return {
-        status: gate.status ?? 429,
-        data: { error: gate.error ?? 'Quota mensal indisponível ou esgotada.' },
-      };
+    let preQuota;
+    try {
+      preQuota = await getStudioQuotaConfig(user.idToken);
+    } catch (err) {
+      return { status: 503, data: { error: formatSafeErrorDetail(err) } };
     }
 
     const capability = resolveAdapterCapability(
       adapter,
-      gate.quota.allowPaidProviders,
-      (gate.monthlyUsed ?? 0) >= gate.quota.monthlyLimit,
+      preQuota.allowPaidProviders,
+      false,
     );
 
     if (capability.availability === 'unverified_model') {
@@ -1598,6 +1586,19 @@ export async function handleStudioEdit(
     }
 
     if (capability.availability === 'paid_locked') {
+      await writeAiUsageLogRest({
+        idToken: user.idToken,
+        providerId: adapter.providerId,
+        modelId: adapter.modelId,
+        phase: 'edit',
+        status: 'blocked_cost_control',
+        durationMs: Date.now() - startedAt,
+        pricingMode: adapter.pricingMode,
+        note: 'Bloqueado — sem plano pago (allowPaidProviders=false).',
+        errorMessage: 'Provider pago não autorizado pela proprietária.',
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      });
       return {
         status: 402,
         data: {
@@ -1606,11 +1607,8 @@ export async function handleStudioEdit(
       };
     }
 
-    if (capability.availability === 'quota_exhausted') {
-      const reason =
-        adapter.quotaBlockedReason && !gate.quota.allowPaidProviders
-          ? adapter.quotaBlockedReason
-          : `Quota mensal gratuita esgotada (${gate.monthlyUsed ?? gate.quota.monthlyLimit}/${gate.quota.monthlyLimit}). Sem fallback pago.`;
+    if (capability.availability === 'quota_exhausted' && adapter.quotaBlockedReason) {
+      const reason = adapter.quotaBlockedReason;
       await writeAiUsageLogRest({
         idToken: user.idToken,
         providerId: adapter.providerId,
@@ -1641,8 +1639,26 @@ export async function handleStudioEdit(
 
     const parsed = parseValidatedImageDataUrl(
       imageDataUrl,
-      Math.min(adapter.maxImageSizeBytes, gate.quota.maxImageUploadMb * 1024 * 1024),
+      Math.min(adapter.maxImageSizeBytes, preQuota.maxImageUploadMb * 1024 * 1024),
     );
+
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      phase: 'edit',
+      pricingMode: adapter.pricingMode,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+      reserveSlot: true,
+    });
+    if (!gate.allowed || !gate.quota) {
+      return {
+        status: gate.status ?? 429,
+        data: { error: gate.error ?? 'Quota mensal indisponível ou esgotada.' },
+      };
+    }
 
     const safeAnalysis = sanitizeProductAnalysis(body.analysis);
 

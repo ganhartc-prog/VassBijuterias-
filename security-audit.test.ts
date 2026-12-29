@@ -23,6 +23,8 @@ import { GEMINI_IMAGE_ADAPTERS } from './src/backend/aiProviders/geminiAdapter.t
 import {
   countMonthlyUsageFromLogs,
   enforceStudioQuotaGate,
+  getCurrentUtcMonthKey,
+  getStudioUsageDocPath,
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
 } from './src/backend/aiProviders/registry.ts';
@@ -1023,6 +1025,101 @@ async function runSecurityAuditTests(): Promise<void> {
     const geminiFlashCap = resolveAdapterCapability(geminiFlashAdapter, false, false);
     assert.equal(geminiFlashCap.availability, 'quota_exhausted');
     assert.match(geminiFlashCap.pricingNote, /Sem quota gratuita de imagem — bloqueado sem billing/);
+
+    // 9j. Contador mensal atómico O(1) studioConfig/usage-YYYY-MM (slot 60 permitido, 61 bloqueado, pago não consome slot, erro fail-closed 503)
+    const sampleDate = new Date('2026-12-29T12:00:00.000Z');
+    assert.equal(getCurrentUtcMonthKey(sampleDate), '2026-12');
+    assert.equal(getStudioUsageDocPath(sampleDate), 'studioConfig/usage-2026-12');
+
+    let reserveCalls = 0;
+    const paidNoBurn = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'apimix',
+      modelId: 'flux-2-klein-9b',
+      phase: 'edit',
+      pricingMode: 'paid_per_use',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        reserveSlot: async () => {
+          reserveCalls += 1;
+          return { allowed: true, previousUsed: 0, newUsed: 1 };
+        },
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(paidNoBurn.status, 402);
+    assert.equal(reserveCalls, 0, 'Modelo pago bloqueado não deve consumir quota mensal');
+
+    const slot60 = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'cloudflare',
+      modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+      phase: 'edit',
+      pricingMode: 'free_tier',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        reserveSlot: async () => ({ allowed: true, previousUsed: 59, newUsed: 60 }),
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(slot60.allowed, true);
+    assert.equal(slot60.monthlyUsed, 60);
+
+    const slot61 = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'cloudflare',
+      modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+      phase: 'edit',
+      pricingMode: 'free_tier',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        reserveSlot: async () => ({ allowed: false, previousUsed: 60, newUsed: 60 }),
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(slot61.allowed, false);
+    assert.equal(slot61.status, 429);
+
+    const reserveFailClosed = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'copy',
+      pricingMode: 'free_quota_limited',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        reserveSlot: async () => {
+          throw Object.assign(new Error('Missing or insufficient permissions.'), {
+            statusCode: 403,
+            code: 'PERMISSION_DENIED',
+          });
+        },
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(reserveFailClosed.allowed, false);
+    assert.equal(reserveFailClosed.status, 503);
+    assert.match(reserveFailClosed.error ?? '', /403.*PERMISSION_DENIED/);
+
+    const safeCapsOk = await listStudioCapabilitiesSafe('fake-token', {
+      getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+      getMonthlyUsed: async () => 0,
+    });
+    assert.equal(safeCapsOk.quotaAvailable, true);
+    assert.equal(safeCapsOk.monthlyUsed, 0);
+    assert.equal(safeCapsOk.quotaError, null);
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

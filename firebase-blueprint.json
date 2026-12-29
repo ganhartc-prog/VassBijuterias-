@@ -393,7 +393,7 @@
     },
     "/studioConfig/{configId}": {
       "schema": { "$ref": "#/entities/StudioConfig" },
-      "description": "Configuração administrativa de limites e permissão de providers pagos"
+      "description": "Configuração administrativa de limites (settings) e contadores mensais atómicos de quota IA (usage-YYYY-MM)"
     },
     "/storeSettings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
