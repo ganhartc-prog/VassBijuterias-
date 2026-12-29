@@ -376,62 +376,6 @@ service cloud.firestore {
       isValidTimestampOrIso(data.updatedAt);
     }
 
-    function isValidAiUsageLog(data, logId) {
-      return data.keys().hasAll([
-        'id', 'providerId', 'modelId', 'phase', 'status', 'durationMs',
-        'pricingMode', 'note', 'performedByUid', 'performedByEmail', 'createdAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id', 'providerId', 'modelId', 'phase', 'status', 'durationMs',
-        'pricingMode', 'note', 'errorMessage', 'performedByUid',
-        'performedByEmail', 'createdAt'
-      ]) &&
-      data.id == logId &&
-      isValidId(data.id) &&
-      data.providerId in ['gemini', 'nvidia', 'apimix', 'huggingface', 'cloudflare'] &&
-      isNonEmptyString(data.modelId, 120) &&
-      data.phase in ['analyze', 'edit', 'health_check', 'copy'] &&
-      data.status in ['success', 'blocked_cost_control', 'error'] &&
-      data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000 &&
-      data.pricingMode in ['free_tier', 'free_quota_limited', 'paid_per_use', 'unverified'] &&
-      isBoundedString(data.note, 240) &&
-      (!('errorMessage' in data) || isBoundedString(data.errorMessage, 300)) &&
-      isValidId(data.performedByUid) &&
-      isNonEmptyString(data.performedByEmail, 160) &&
-      data.createdAt is timestamp;
-    }
-
-    function isValidStudioConfig(data, configId) {
-      return data.keys().hasAll([
-        'id', 'monthlyLimit', 'allowPaidProviders', 'maxImageUploadMb',
-        'updatedByEmail', 'updatedAt'
-      ]) &&
-      data.keys().hasOnly([
-        'id', 'monthlyLimit', 'allowPaidProviders', 'maxImageUploadMb',
-        'updatedByEmail', 'updatedAt'
-      ]) &&
-      data.id == configId &&
-      isValidId(data.id) &&
-      data.monthlyLimit is int && data.monthlyLimit >= 1 && data.monthlyLimit <= 5000 &&
-      data.allowPaidProviders is bool &&
-      data.maxImageUploadMb is int && data.maxImageUploadMb >= 1 && data.maxImageUploadMb <= 10 &&
-      isNonEmptyString(data.updatedByEmail, 160) &&
-      isValidTimestampOrIso(data.updatedAt);
-    }
-
-    function isValidStudioUsageCounter(data, configId) {
-      return configId.matches('^usage-20[0-9]{2}-(0[1-9]|1[0-2])$') &&
-      data.keys().hasAll(['id', 'monthKey', 'usedCount', 'updatedByEmail', 'updatedAt']) &&
-      data.keys().hasOnly(['id', 'monthKey', 'usedCount', 'updatedByEmail', 'updatedAt']) &&
-      data.id == configId &&
-      data.monthKey is string &&
-      data.monthKey.matches('^20[0-9]{2}-(0[1-9]|1[0-2])$') &&
-      configId == 'usage-' + data.monthKey &&
-      data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 5000 &&
-      isNonEmptyString(data.updatedByEmail, 160) &&
-      isValidTimestampOrIso(data.updatedAt);
-    }
-
     function isValidStoreSettings(data) {
       return data.keys().hasAll([
         'brandName', 'slogan', 'location', 'whatsapp', 'contactEmail',
@@ -733,48 +677,13 @@ service cloud.firestore {
     }
 
     match /aiUsageLogs/{logId} {
-      allow get: if isValidId(logId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isAdmin() &&
-        isValidId(logId) &&
-        isValidAiUsageLog(incoming(), logId) &&
-        incoming().performedByUid == request.auth.uid &&
-        incoming().createdAt == request.time;
+      allow get, list, create: if isAdmin();
       allow update: if false;
       allow delete: if false;
     }
 
     match /studioConfig/{configId} {
-      allow get: if isValidId(configId) && isAdmin();
-      allow list: if isAdmin();
-      allow create: if isAdmin() &&
-        isValidId(configId) &&
-        isIncomingTimestampOrIso(incoming().updatedAt) && (
-          isValidStudioConfig(incoming(), configId) ||
-          (
-            isValidStudioUsageCounter(incoming(), configId) &&
-            incoming().usedCount >= 0 && incoming().usedCount <= 1
-          )
-        );
-      allow update: if isAdmin() &&
-        isValidId(configId) &&
-        incoming().id == existing().id &&
-        isIncomingTimestampOrIso(incoming().updatedAt) && (
-          (
-            isValidStudioConfig(incoming(), configId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'monthlyLimit', 'allowPaidProviders', 'maxImageUploadMb', 'updatedByEmail', 'updatedAt'
-            ])
-          ) ||
-          (
-            isValidStudioUsageCounter(incoming(), configId) &&
-            incoming().monthKey == existing().monthKey &&
-            incoming().usedCount == existing().usedCount + 1 &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'usedCount', 'updatedByEmail', 'updatedAt'
-            ])
-          )
-        );
+      allow get, list, create, update: if isAdmin();
       allow delete: if false;
     }
 

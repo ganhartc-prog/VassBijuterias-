@@ -62,8 +62,6 @@ for (const helper of [
   'isValidCampaign',
   'isValidBrandAsset',
   'isValidBrandIdentityDraft',
-  'isValidAiUsageLog',
-  'isValidStudioConfig',
   'isValidStoreSettings',
   'isValidOrderCounter',
 ]) {
@@ -115,15 +113,23 @@ assert.match(rulesText, /'editedImageUrl'/);
 assert.match(rulesText, /'compositionStyle'/);
 assert.match(rulesText, /'isPrimaryProductPhoto'/);
 
-// 8. Regras explícitas para Marketing Studio (aiUsageLogs, studioConfig, usage-YYYY-MM e campaigns)
-assert.ok(rulesText.includes('function isValidStudioUsageCounter('), 'Missing helper: isValidStudioUsageCounter');
+// 8. Regras admin-only simplificadas para Marketing Studio (aiUsageLogs e studioConfig) e campaigns
+assert.ok(!rulesText.includes('isValidStudioUsageCounter'), 'isValidStudioUsageCounter deve ter sido removido');
+assert.ok(!rulesText.includes('isValidStudioConfig'), 'isValidStudioConfig deve ter sido removido');
+assert.ok(!rulesText.includes('isValidAiUsageLog'), 'isValidAiUsageLog deve ter sido removido');
 assert.match(
   rulesText,
-  /match \/aiUsageLogs\/\{logId\}\s*\{[\s\S]*allow get: if isValidId\(logId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*isValidAiUsageLog\(incoming\(\), logId\) &&[\s\S]*incoming\(\)\.performedByUid == request\.auth\.uid &&[\s\S]*incoming\(\)\.createdAt == request\.time;[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/,
+  /match \/aiUsageLogs\/\{logId\}\s*\{\s*allow get, list, create: if isAdmin\(\);\s*allow update: if false;\s*allow delete: if false;\s*\}/,
 );
 assert.match(
   rulesText,
-  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*isValidStudioUsageCounter\(incoming\(\), configId\) &&[\s\S]*incoming\(\)\.usedCount >= 0 && incoming\(\)\.usedCount <= 1[\s\S]*incoming\(\)\.usedCount == existing\(\)\.usedCount \+ 1[\s\S]*allow delete: if false;/,
+  /match \/studioConfig\/\{configId\}\s*\{\s*allow get, list, create, update: if isAdmin\(\);\s*allow delete: if false;\s*\}/,
+);
+assert.ok(
+  !/match \/(?:aiUsageLogs|studioConfig)\/[\s\S]{0,160}allow\s+(?:get|list|create|update|write|read)[^;]*(?:true|isVerifiedUser|isOwner)/.test(
+    rulesText,
+  ),
+  'aiUsageLogs e studioConfig não podem abrir leitura ou escrita a público nem a utilizadores não-admin',
 );
 assert.match(
   rulesText,
