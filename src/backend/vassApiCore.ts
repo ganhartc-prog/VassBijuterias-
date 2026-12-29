@@ -1332,9 +1332,15 @@ export async function handleMarketingGenerateImage(
   }
 }
 
-export async function handleStudioProviders(user: VerifiedUser): Promise<ApiActionResult> {
+export async function handleStudioProviders(
+  user: VerifiedUser,
+  deps?: Parameters<typeof listStudioCapabilitiesSafe>[1],
+): Promise<ApiActionResult> {
   try {
-    const data = await listStudioCapabilitiesSafe(user.idToken);
+    const data = await listStudioCapabilitiesSafe(user.idToken, {
+      ...deps,
+      performedByEmail: deps?.performedByEmail ?? user.email,
+    });
     return { status: 200, data };
   } catch (error) {
     return {

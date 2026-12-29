@@ -12,7 +12,7 @@ import {
   createVassApp,
   isValidEntityId,
 } from './server.ts';
-import { resolveAllowedCorsOrigin } from './src/backend/vassApiCore.ts';
+import { handleStudioProviders, resolveAllowedCorsOrigin } from './src/backend/vassApiCore.ts';
 import { formatSafeErrorDetail } from './src/backend/firestoreRest.ts';
 import {
   CLOUDFLARE_IMAGE_ADAPTERS,
@@ -24,6 +24,7 @@ import {
   countMonthlyUsageFromLogs,
   enforceStudioQuotaGate,
   getCurrentUtcMonthKey,
+  getMonthlyUsageCount,
   getStudioUsageDocPath,
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
@@ -1120,6 +1121,161 @@ async function runSecurityAuditTests(): Promise<void> {
     assert.equal(safeCapsOk.quotaAvailable, true);
     assert.equal(safeCapsOk.monthlyUsed, 0);
     assert.equal(safeCapsOk.quotaError, null);
+
+    // 9k. Inicialização idempotente de studioConfig/usage-YYYY-MM (404 + legado 403 + create 0 → 200 monthlyUsed=0) e fail-closed 503 se create der 403
+    let fakeCounterDoc: {
+      name: string;
+      fields: Record<string, { stringValue?: string; integerValue?: string; timestampValue?: string }>;
+      updateTime: string;
+    } | null = null;
+    let createWrites = 0;
+    let legacyCalls = 0;
+    let capturedCreateWrite: Record<string, unknown> | null = null;
+
+    const providersInitRes = await handleStudioProviders(
+      {
+        uid: 'admin-1',
+        email: 'rotaao.inc@gmail.com',
+        emailVerified: true,
+        idToken: 'fake-admin-token',
+      },
+      {
+        now: sampleDate,
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        monthlyUsageDeps: {
+          getDoc: async (docPath) => {
+            assert.equal(docPath, 'studioConfig/usage-2026-12');
+            return fakeCounterDoc as never;
+          },
+          beginTx: async () => 'tx-init-1',
+          commitTx: async (writes) => {
+            createWrites += 1;
+            capturedCreateWrite = writes[0] as unknown as Record<string, unknown>;
+            const update = writes[0].update!;
+            fakeCounterDoc = {
+              name: update.name,
+              fields: {
+                id: { stringValue: 'usage-2026-12' },
+                monthKey: { stringValue: '2026-12' },
+                usedCount: { integerValue: '0' },
+                updatedByEmail: { stringValue: 'rotaao.inc@gmail.com' },
+                updatedAt: { timestampValue: '2026-12-29T12:00:00.000Z' },
+              },
+              updateTime: '2026-12-29T12:00:00.000Z',
+            };
+          },
+          rollbackTx: async () => {},
+          listLegacyLogs: async () => {
+            legacyCalls += 1;
+            throw Object.assign(new Error('Missing or insufficient permissions.'), {
+              statusCode: 403,
+              code: 'PERMISSION_DENIED',
+            });
+          },
+        },
+      },
+    );
+
+    assert.equal(providersInitRes.status, 200);
+    const providersInitData = providersInitRes.data as {
+      monthlyUsed: number | null;
+      quotaAvailable: boolean;
+      quotaError: string | null;
+      providers: unknown[];
+    };
+    assert.equal(providersInitData.quotaAvailable, true);
+    assert.equal(providersInitData.monthlyUsed, 0);
+    assert.equal(typeof providersInitData.monthlyUsed, 'number');
+    assert.equal(providersInitData.quotaError, null);
+    assert.ok(providersInitData.providers.length > 0);
+    assert.equal(createWrites, 1);
+    assert.equal(legacyCalls, 1);
+    assert.deepEqual(
+      (capturedCreateWrite as { currentDocument?: { exists?: boolean } } | null)?.currentDocument,
+      { exists: false },
+    );
+    assert.equal(
+      (
+        capturedCreateWrite as {
+          update?: { fields?: { usedCount?: { integerValue?: string } } };
+        } | null
+      )?.update?.fields?.usedCount?.integerValue,
+      '0',
+    );
+
+    // Se criação do contador também falhar com 403, mantém fail-closed 503 mencionando studioConfig/usage-2026-12 (e NÃO aiUsageLogs)
+    let rollbackCalled = 0;
+    const providersCreate403Res = await handleStudioProviders(
+      {
+        uid: 'admin-1',
+        email: 'rotaao.inc@gmail.com',
+        emailVerified: true,
+        idToken: 'fake-admin-token',
+      },
+      {
+        now: sampleDate,
+        getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
+        monthlyUsageDeps: {
+          getDoc: async () => null,
+          beginTx: async () => 'tx-init-403',
+          commitTx: async () => {
+            throw Object.assign(new Error('Missing or insufficient permissions.'), {
+              statusCode: 403,
+              code: 'PERMISSION_DENIED',
+            });
+          },
+          rollbackTx: async () => {
+            rollbackCalled += 1;
+          },
+        },
+      },
+    );
+    assert.equal(providersCreate403Res.status, 200);
+    const create403Data = providersCreate403Res.data as {
+      monthlyUsed: number | null;
+      quotaAvailable: boolean;
+      quotaStatusCode: number | null;
+      quotaError: string | null;
+    };
+    assert.equal(create403Data.quotaAvailable, false);
+    assert.equal(create403Data.monthlyUsed, null);
+    assert.equal(create403Data.quotaStatusCode, 503);
+    assert.match(create403Data.quotaError ?? '', /studioConfig\/usage-2026-12/);
+    assert.match(create403Data.quotaError ?? '', /403.*PERMISSION_DENIED/);
+    assert.ok(!/aiUsageLogs/i.test(create403Data.quotaError ?? ''));
+    assert.equal(rollbackCalled, 1);
+
+    // Condição de corrida: 404 → create 409 ALREADY_EXISTS → relê contador criado por outro request (usedCount=3)
+    let raceReads = 0;
+    const raceCount = await getMonthlyUsageCount('fake-admin-token', sampleDate, {
+      performedByEmail: 'rotaao.inc@gmail.com',
+      deps: {
+        getDoc: async (_docPath, _token, tx) => {
+          if (tx) return null;
+          raceReads += 1;
+          if (raceReads === 1) return null;
+          return {
+            name: 'projects/test/databases/(default)/documents/studioConfig/usage-2026-12',
+            fields: {
+              id: { stringValue: 'usage-2026-12' },
+              monthKey: { stringValue: '2026-12' },
+              usedCount: { integerValue: '3' },
+              updatedByEmail: { stringValue: 'rotaao.inc@gmail.com' },
+            },
+            updateTime: '2026-12-29T12:00:01.000Z',
+          };
+        },
+        beginTx: async () => 'tx-race',
+        commitTx: async () => {
+          throw Object.assign(new Error('Document already exists.'), {
+            statusCode: 409,
+            code: 'ALREADY_EXISTS',
+          });
+        },
+        rollbackTx: async () => {},
+      },
+    });
+    assert.equal(raceCount, 3);
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

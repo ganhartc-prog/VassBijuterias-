@@ -141,31 +141,138 @@ export function countMonthlyUsageFromLogs(
   return count;
 }
 
+export interface MonthlyUsageDeps {
+  getDoc?: typeof getFirestoreDocRest;
+  beginTx?: typeof beginFirestoreTransaction;
+  commitTx?: typeof commitFirestoreTransaction;
+  rollbackTx?: typeof rollbackFirestoreTransaction;
+  /**
+   * Hook opcional apenas para auditoria/testes legados. Em produção NÃO é chamado no
+   * caminho da quota; mesmo se falhar com 403, apenas regista aviso sanitizado e o
+   * contador studioConfig/usage-YYYY-MM continua a ser a fonte única de verdade.
+   */
+  listLegacyLogs?: (idToken: string) => Promise<unknown>;
+}
+
+export interface MonthlyUsageOptions {
+  performedByEmail?: string;
+  deps?: MonthlyUsageDeps;
+}
+
+function isAlreadyExistsOrConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { statusCode?: number; code?: string; message?: string };
+  if (e.statusCode === 409) return true;
+  if (e.code === 'ALREADY_EXISTS' || e.code === 'ABORTED' || e.code === 'FAILED_PRECONDITION') {
+    return true;
+  }
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /ALREADY_EXISTS|FAILED_PRECONDITION|ABORTED/i.test(msg);
+}
+
+function parseUsedCount(doc: FirestoreDocument, docPath: string): number {
+  const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(doc);
+  const val = Number(parsed.usedCount);
+  if (!Number.isFinite(val) || val < 0 || !Number.isInteger(val)) {
+    throw new Error(`Valor inválido de usedCount em ${docPath}.`);
+  }
+  return val;
+}
+
 /**
  * Lê o contador mensal O(1) studioConfig/usage-YYYY-MM.
- * - Se não existir (404 permitido pelas regras), devolve 0.
- * - Em qualquer erro (403, rede, formato inválido), lança StudioQuotaUnavailableError (fail-closed).
+ * - Se não existir (404) e houver email de admin verificado, inicializa-o de forma
+ *   idempotente com usedCount=0 (currentDocument.exists=false) e relê para confirmar.
+ * - Se a criação/leitura falhar, lança StudioQuotaUnavailableError (503 fail-closed)
+ *   mencionando studioConfig/usage-YYYY-MM (nunca aiUsageLogs).
+ * - Nunca bloqueia nem duplica contagem por causa de falhas 403 em aiUsageLogs legado.
  */
 export async function getMonthlyUsageCount(
   idToken: string,
   now: Date = new Date(),
+  options?: MonthlyUsageOptions,
 ): Promise<number> {
-  const docPath = getStudioUsageDocPath(now);
+  const monthKey = getCurrentUtcMonthKey(now);
+  const docId = `usage-${monthKey}`;
+  const docPath = `studioConfig/${docId}`;
+  const getDoc = options?.deps?.getDoc ?? getFirestoreDocRest;
+  const beginTx = options?.deps?.beginTx ?? beginFirestoreTransaction;
+  const commitTx = options?.deps?.commitTx ?? commitFirestoreTransaction;
+  const rollbackTx = options?.deps?.rollbackTx ?? rollbackFirestoreTransaction;
+
+  let authoritativeUsed: number;
   try {
-    const doc = await getFirestoreDocRest(docPath, idToken);
-    if (!doc) return 0;
-    const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(doc);
-    const val = Number(parsed.usedCount);
-    if (!Number.isFinite(val) || val < 0) {
-      throw new Error(`Valor inválido de usedCount em ${docPath}.`);
+    const doc = await getDoc(docPath, idToken);
+    if (doc) {
+      authoritativeUsed = parseUsedCount(doc, docPath);
+    } else {
+      const email = options?.performedByEmail?.trim().toLowerCase().slice(0, 160);
+      if (!email) {
+        authoritativeUsed = 0;
+      } else {
+        const { dbPath } = getFirestoreDbBase();
+        let tx = '';
+        try {
+          tx = await beginTx(idToken);
+          const existingInTx = await getDoc(docPath, idToken, tx);
+          if (!existingInTx) {
+            await commitTx(
+              [
+                {
+                  update: {
+                    name: `${dbPath}/documents/${docPath}`,
+                    fields: toFirestoreFields({
+                      id: docId,
+                      monthKey,
+                      usedCount: 0,
+                      updatedByEmail: email,
+                    }),
+                  },
+                  updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                  currentDocument: { exists: false },
+                },
+              ],
+              idToken,
+              tx,
+            );
+          } else {
+            await rollbackTx(idToken, tx);
+          }
+        } catch (initErr) {
+          if (tx) {
+            await rollbackTx(idToken, tx);
+          }
+          if (!isAlreadyExistsOrConflictError(initErr)) {
+            throw initErr;
+          }
+        }
+
+        const confirmed = await getDoc(docPath, idToken);
+        if (!confirmed) {
+          throw new Error(`Documento ${docPath} ausente após tentativa de inicialização.`);
+        }
+        authoritativeUsed = parseUsedCount(confirmed, docPath);
+      }
     }
-    return Math.floor(val);
   } catch (err) {
     const detail = formatSafeErrorDetail(err);
     throw new StudioQuotaUnavailableError(
-      `Não foi possível ler o contador mensal (${docPath}) — operação bloqueada por segurança (fail-closed): ${detail}`,
+      `Não foi possível ler ou inicializar o contador mensal (${docPath}) — operação bloqueada por segurança (fail-closed): ${detail}`,
     );
   }
+
+  // Hook legado (apenas diagnóstico/testes): nunca bloqueia nem soma ao contador autoritativo.
+  if (options?.deps?.listLegacyLogs) {
+    try {
+      await options.deps.listLegacyLogs(idToken);
+    } catch (legacyErr) {
+      console.warn(
+        `[StudioQuota] Aviso: listagem legada de auditoria indisponível; a usar contador mensal autoritativo (${docPath}). Detalhe: ${formatSafeErrorDetail(legacyErr)}`,
+      );
+    }
+  }
+
+  return authoritativeUsed;
 }
 
 export interface ReserveSlotResult {
@@ -218,7 +325,11 @@ export async function reserveMonthlyUsageSlot(params: {
     }
 
     const nextUsed = previousUsed + 1;
-    const updatedByEmail = params.performedByEmail.slice(0, 160);
+    const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160);
+    if (!updatedByEmail) {
+      await rollbackFirestoreTransaction(params.idToken, tx);
+      throw new Error(`Email de administrador ausente para atualizar ${docPath}.`);
+    }
 
     if (!existing) {
       await commitFirestoreTransaction(
@@ -281,14 +392,20 @@ export async function reserveMonthlyUsageSlot(params: {
   }
 }
 
-export async function listStudioCapabilities(idToken: string): Promise<{
+export async function listStudioCapabilities(
+  idToken: string,
+  options?: { performedByEmail?: string; now?: Date; monthlyUsageDeps?: MonthlyUsageDeps },
+): Promise<{
   providers: ImageProviderCapability[];
   quota: StudioQuotaSettings;
   monthlyUsed: number;
 }> {
   const [quota, monthlyUsed] = await Promise.all([
     getStudioQuotaConfig(idToken),
-    getMonthlyUsageCount(idToken),
+    getMonthlyUsageCount(idToken, options?.now, {
+      performedByEmail: options?.performedByEmail,
+      deps: options?.monthlyUsageDeps,
+    }),
   ]);
 
   const quotaExhausted = monthlyUsed >= quota.monthlyLimit;
@@ -310,18 +427,27 @@ export interface StudioCapabilitiesSafeResult {
 
 /**
  * Devolve sempre a matriz completa de providers/modelos para diagnóstico na UI,
- * separando falhas de leitura/contagem de quota (sem esconder os modelos nem abrir geração).
+ * separando falhas de leitura/inicialização do contador mensal (sem esconder os modelos nem abrir geração).
  * Os endpoints de geração continuam estritamente bloqueados via enforceStudioQuotaGate (503).
  */
 export async function listStudioCapabilitiesSafe(
   idToken: string,
   deps?: {
+    performedByEmail?: string;
+    now?: Date;
     getQuota?: (token: string) => Promise<StudioQuotaSettings>;
     getMonthlyUsed?: (token: string) => Promise<number>;
+    monthlyUsageDeps?: MonthlyUsageDeps;
   },
 ): Promise<StudioCapabilitiesSafeResult> {
   const getQuota = deps?.getQuota ?? getStudioQuotaConfig;
-  const getMonthlyUsed = deps?.getMonthlyUsed ?? getMonthlyUsageCount;
+  const getMonthlyUsed =
+    deps?.getMonthlyUsed ??
+    ((token: string) =>
+      getMonthlyUsageCount(token, deps?.now, {
+        performedByEmail: deps?.performedByEmail,
+        deps: deps?.monthlyUsageDeps,
+      }));
 
   const [quotaResult, countResult] = await Promise.allSettled([
     getQuota(idToken),
@@ -435,7 +561,12 @@ export async function enforceStudioQuotaGate(params: {
   }
 
   if (!shouldReserve) {
-    const getMonthlyUsed = params.deps?.getMonthlyUsed ?? getMonthlyUsageCount;
+    const getMonthlyUsed =
+      params.deps?.getMonthlyUsed ??
+      ((token: string) =>
+        getMonthlyUsageCount(token, new Date(), {
+          performedByEmail: params.performedByEmail,
+        }));
     let currentUsed: number;
     try {
       currentUsed = await getMonthlyUsed(params.idToken);

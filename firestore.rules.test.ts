@@ -123,7 +123,7 @@ assert.match(
 );
 assert.match(
   rulesText,
-  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*isValidStudioUsageCounter\(incoming\(\), configId\)[\s\S]*incoming\(\)\.usedCount == existing\(\)\.usedCount \+ 1[\s\S]*allow delete: if false;/,
+  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*isValidStudioUsageCounter\(incoming\(\), configId\) &&[\s\S]*incoming\(\)\.usedCount >= 0 && incoming\(\)\.usedCount <= 1[\s\S]*incoming\(\)\.usedCount == existing\(\)\.usedCount \+ 1[\s\S]*allow delete: if false;/,
 );
 assert.match(
   rulesText,
