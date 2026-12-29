@@ -50,29 +50,138 @@ function getZaiApiKey(): string {
   return key;
 }
 
-async function callZaiChatCompletion(params: {
+export interface ExtractedZaiResponse {
+  contentText: string;
+  reasoningText: string;
+  hasContent: boolean;
+}
+
+export function extractZaiMessagePayload(data: unknown): ExtractedZaiResponse {
+  const rec = (data && typeof data === 'object' ? data : {}) as {
+    choices?: Array<{
+      message?: {
+        content?: string | Array<{ text?: string }>;
+        reasoning_content?: string;
+      };
+    }>;
+  };
+  const msg = rec.choices?.[0]?.message;
+  const rawContent = msg?.content;
+  const contentText = (
+    Array.isArray(rawContent)
+      ? rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
+      : typeof rawContent === 'string'
+        ? rawContent
+        : ''
+  ).trim();
+
+  const reasoningText = typeof msg?.reasoning_content === 'string' ? msg.reasoning_content.trim() : '';
+  return {
+    contentText,
+    reasoningText,
+    hasContent: contentText.length > 0,
+  };
+}
+
+export function parseZaiJsonWithReasoningFallback(
+  extracted: ExtractedZaiResponse,
+  modelId: string,
+): Record<string, unknown> {
+  if (extracted.hasContent) {
+    return extractJsonObjectFromModelText(extracted.contentText);
+  }
+  if (extracted.reasoningText) {
+    try {
+      return extractJsonObjectFromModelText(extracted.reasoningText);
+    } catch {
+      throw new ProviderExecutionError({
+        providerId: 'zai',
+        modelId,
+        statusCode: 502,
+        retryable: true,
+        message: `Z.ai (${modelId}) devolveu apenas raciocínio interno sem JSON final em content.`,
+      });
+    }
+  }
+  throw new ProviderExecutionError({
+    providerId: 'zai',
+    modelId,
+    statusCode: 502,
+    retryable: true,
+    message: `Z.ai (${modelId}) devolveu resposta vazia.`,
+  });
+}
+
+async function sendZaiChatRequest(params: {
   modelId: string;
   messages: Array<Record<string, unknown>>;
-  maxTokens?: number;
-  timeoutMs?: number;
-}): Promise<string> {
-  const safeModel = assertZaiAllowedModel(params.modelId);
+  maxTokens: number;
+  timeoutMs: number;
+  includeThinkingDisabled: boolean;
+}): Promise<Response> {
   const apiKey = getZaiApiKey();
+  const payload: Record<string, unknown> = {
+    model: params.modelId,
+    messages: params.messages,
+    temperature: 0.3,
+    max_tokens: params.maxTokens,
+  };
+  if (params.includeThinkingDisabled) {
+    payload.thinking = { type: 'disabled' };
+  }
 
-  const res = await fetch(ZAI_CHAT_COMPLETIONS_ENDPOINT, {
+  return fetch(ZAI_CHAT_COMPLETIONS_ENDPOINT, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      model: safeModel,
-      messages: params.messages,
-      temperature: 0.3,
-      max_tokens: params.maxTokens ?? 900,
-    }),
-    signal: AbortSignal.timeout(params.timeoutMs ?? 35000),
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(params.timeoutMs),
   });
+}
+
+async function callZaiChatCompletion(params: {
+  modelId: string;
+  messages: Array<Record<string, unknown>>;
+  maxTokens?: number;
+  timeoutMs?: number;
+  allowReasoningFallback?: boolean;
+}): Promise<ExtractedZaiResponse> {
+  const safeModel = assertZaiAllowedModel(params.modelId);
+  const maxTokens = params.maxTokens ?? 1200;
+  const timeoutMs = params.timeoutMs ?? 35000;
+
+  let res = await sendZaiChatRequest({
+    modelId: safeModel,
+    messages: params.messages,
+    maxTokens,
+    timeoutMs,
+    includeThinkingDisabled: true,
+  });
+
+  if (!res.ok && res.status === 400) {
+    const firstErrText = (await res.text()).slice(0, 240);
+    if (/thinking/i.test(firstErrText)) {
+      res = await sendZaiChatRequest({
+        modelId: safeModel,
+        messages: params.messages,
+        maxTokens: Math.max(maxTokens, 1024),
+        timeoutMs,
+        includeThinkingDisabled: false,
+      });
+    } else {
+      const detail = redactSensitiveErrorMessage(firstErrText);
+      throw new ProviderExecutionError({
+        providerId: 'zai',
+        modelId: safeModel,
+        statusCode: res.status,
+        paymentRequired: false,
+        rateLimited: false,
+        message: `Z.ai (${safeModel}) devolveu HTTP 400: ${detail || 'erro na API Z.ai.'}`,
+      });
+    }
+  }
 
   if (!res.ok) {
     const detail = redactSensitiveErrorMessage((await res.text()).slice(0, 240));
@@ -86,17 +195,10 @@ async function callZaiChatCompletion(params: {
     });
   }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-  };
-  const rawContent = data.choices?.[0]?.message?.content;
-  const text = Array.isArray(rawContent)
-    ? rawContent.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('')
-    : typeof rawContent === 'string'
-      ? rawContent
-      : '';
+  const data = (await res.json()) as unknown;
+  const extracted = extractZaiMessagePayload(data);
 
-  if (!text.trim()) {
+  if (!extracted.hasContent && !(params.allowReasoningFallback && extracted.reasoningText)) {
     throw new ProviderExecutionError({
       providerId: 'zai',
       modelId: safeModel,
@@ -105,7 +207,8 @@ async function callZaiChatCompletion(params: {
       message: `Z.ai (${safeModel}) devolveu resposta vazia.`,
     });
   }
-  return text.trim();
+
+  return extracted;
 }
 
 export async function analyzeJewelryWithZai(params: {
@@ -117,7 +220,7 @@ export async function analyzeJewelryWithZai(params: {
 }): Promise<{ analysis: AiProductAnalysis; durationMs: number }> {
   const startedAt = Date.now();
   const prompt = buildJewelryAnalysisPrompt(params);
-  const rawText = await callZaiChatCompletion({
+  const extracted = await callZaiChatCompletion({
     modelId: ZAI_VISION_MODEL,
     messages: [
       {
@@ -136,11 +239,12 @@ export async function analyzeJewelryWithZai(params: {
         ],
       },
     ],
-    maxTokens: 1000,
+    maxTokens: 1500,
     timeoutMs: 40000,
+    allowReasoningFallback: true,
   });
 
-  const obj = extractJsonObjectFromModelText(rawText);
+  const obj = parseZaiJsonWithReasoningFallback(extracted, ZAI_VISION_MODEL);
   const sanitized = sanitizeProductAnalysis(obj, {
     providerId: 'zai',
     modelId: ZAI_VISION_MODEL,
@@ -168,13 +272,14 @@ export async function generateMarketingCopyWithZai(params: {
   tone: string;
 }): Promise<{ headline: string; caption: string; cta: string; modelUsed: string }> {
   const { prompt } = buildMarketingCopyPrompt(params);
-  const rawText = await callZaiChatCompletion({
+  const extracted = await callZaiChatCompletion({
     modelId: ZAI_TEXT_MODEL,
     messages: [{ role: 'user', content: prompt }],
-    maxTokens: 500,
+    maxTokens: 1200,
     timeoutMs: 30000,
+    allowReasoningFallback: true,
   });
-  const obj = extractJsonObjectFromModelText(rawText);
+  const obj = parseZaiJsonWithReasoningFallback(extracted, ZAI_TEXT_MODEL);
   const headline = sanitizePromptInput(obj.headline, 80);
   const caption = sanitizePromptInput(obj.caption, 320);
   const cta = sanitizePromptInput(obj.cta, 45) || 'Encomendar via WhatsApp';
@@ -232,14 +337,15 @@ function createZaiAdapter(config: {
         };
       }
       try {
-        await callZaiChatCompletion({
+        const extracted = await callZaiChatCompletion({
           modelId: config.modelId,
-          messages: [{ role: 'user', content: 'Responde apenas OK.' }],
-          maxTokens: 16,
+          messages: [{ role: 'user', content: 'Responde apenas com a palavra OK.' }],
+          maxTokens: 128,
           timeoutMs: 15000,
+          allowReasoningFallback: false,
         });
         return {
-          ok: true,
+          ok: extracted.hasContent,
           providerId: 'zai',
           modelId: config.modelId,
           configured: true,

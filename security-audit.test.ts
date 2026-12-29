@@ -56,6 +56,10 @@ import {
 } from './src/backend/aiProviders/orchestrator.ts';
 import {
   assertZaiAllowedModel,
+  extractZaiMessagePayload,
+  generateMarketingCopyWithZai,
+  parseZaiJsonWithReasoningFallback,
+  ZAI_ADAPTERS,
   ZAI_DAILY_LIMIT_PER_MODEL,
   ZAI_TEXT_MODEL,
   ZAI_VISION_MODEL,
@@ -2138,6 +2142,138 @@ async function runSecurityAuditTests(): Promise<void> {
       for (const [k, v] of Object.entries(savedProviderEnv)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
+      }
+    }
+
+    // 15h) Z.ai glm-4.7-flash thinking/max_tokens/reasoning_content parsing & healthCheck
+    {
+      // i) Prioridade absoluta a message.content quando presente (nunca publica reasoning_content por cima)
+      const withContentAndReasoning = extractZaiMessagePayload({
+        choices: [
+          {
+            message: {
+              content: '{"headline":"Brilho Vass","caption":"Elegância em ouro rosé.","cta":"Encomendar já"}',
+              reasoning_content: '{"headline":"Rascunho interno","caption":"Não publicar","cta":"Ignorar"}',
+            },
+          },
+        ],
+      });
+      assert.equal(withContentAndReasoning.hasContent, true);
+      const parsedFromContent = parseZaiJsonWithReasoningFallback(withContentAndReasoning, ZAI_TEXT_MODEL);
+      assert.equal(parsedFromContent.headline, 'Brilho Vass');
+      assert.equal(parsedFromContent.caption, 'Elegância em ouro rosé.');
+
+      // ii) Fallback estruturado de reasoning_content só quando content vazio e há JSON válido
+      const reasoningJsonOnly = extractZaiMessagePayload({
+        choices: [
+          {
+            message: {
+              content: '',
+              reasoning_content: 'Vou responder em JSON: {"headline":"Ouro Clássico","caption":"Edição limitada.","cta":"Comprar"}',
+            },
+          },
+        ],
+      });
+      assert.equal(reasoningJsonOnly.hasContent, false);
+      const parsedFromReasoningJson = parseZaiJsonWithReasoningFallback(reasoningJsonOnly, ZAI_TEXT_MODEL);
+      assert.equal(parsedFromReasoningJson.headline, 'Ouro Clássico');
+
+      // iii) Se reasoning_content só tiver texto solto sem JSON e content estiver vazio, rejeita com 502 em vez de publicar raciocínio
+      const reasoningPlainTextOnly = extractZaiMessagePayload({
+        choices: [
+          {
+            message: {
+              content: '   ',
+              reasoning_content: 'Estou a pensar no melhor texto para uma joia dourada...',
+            },
+          },
+        ],
+      });
+      assert.throws(
+        () => parseZaiJsonWithReasoningFallback(reasoningPlainTextOnly, ZAI_TEXT_MODEL),
+        /sem JSON final em content/i,
+      );
+
+      // iv) Request payload envia thinking:{type:'disabled'}, max_tokens>=1200 em copy e faz retry sem thinking em HTTP 400
+      const savedZaiKey = process.env.ZAI_API_KEY;
+      const prevFetch = globalThis.fetch;
+      try {
+        process.env.ZAI_API_KEY = 'zai_unit_test_dummy';
+        const capturedBodies: Array<Record<string, unknown>> = [];
+        globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+          const parsedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+          capturedBodies.push(parsedBody);
+          if (capturedBodies.length === 1) {
+            return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: thinking' } }), {
+              status: 400,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: '{"headline":"Brilho Eterno","caption":"Acabamento artesanal Vass.","cta":"Pedir no WhatsApp"}',
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }) as typeof fetch;
+
+        const copyRes = await generateMarketingCopyWithZai({
+          productName: 'Anel Aura',
+          categoryName: 'Anéis',
+          priceAoaFormatted: '24 500 Kz',
+          tone: 'Luxo minimalista',
+        });
+        assert.equal(copyRes.headline, 'Brilho Eterno');
+        assert.equal(copyRes.modelUsed, ZAI_TEXT_MODEL);
+        assert.equal(capturedBodies.length, 2);
+        assert.deepEqual(capturedBodies[0].thinking, { type: 'disabled' });
+        assert.ok(Number(capturedBodies[0].max_tokens) >= 1200);
+        assert.equal(capturedBodies[1].thinking, undefined);
+        assert.ok(Number(capturedBodies[1].max_tokens) >= 1024);
+
+        // v) Health check usa max_tokens>=128, thinking disabled e exige content não-vazio
+        const zaiTextAdapter = ZAI_ADAPTERS.find((a) => a.modelId === ZAI_TEXT_MODEL);
+        assert.ok(zaiTextAdapter);
+        const healthBodies: Array<Record<string, unknown>> = [];
+        globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+          healthBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: 'OK', reasoning_content: '' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }) as typeof fetch;
+
+        const okHealth = await zaiTextAdapter.healthCheck();
+        assert.equal(okHealth.ok, true);
+        assert.equal(okHealth.statusCode, 200);
+        assert.equal(healthBodies.length, 1);
+        assert.deepEqual(healthBodies[0].thinking, { type: 'disabled' });
+        assert.ok(Number(healthBodies[0].max_tokens) >= 128);
+
+        // Health check falha se content vier vazio mesmo havendo reasoning_content
+        globalThis.fetch = (async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '', reasoning_content: 'The user wants me to say OK.' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          )) as typeof fetch;
+
+        const emptyHealth = await zaiTextAdapter.healthCheck();
+        assert.equal(emptyHealth.ok, false);
+        assert.match(emptyHealth.message, /resposta vazia/i);
+      } finally {
+        globalThis.fetch = prevFetch;
+        if (savedZaiKey === undefined) delete process.env.ZAI_API_KEY;
+        else process.env.ZAI_API_KEY = savedZaiKey;
       }
     }
 
