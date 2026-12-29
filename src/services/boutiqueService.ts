@@ -172,18 +172,31 @@ export async function upsertProduct(
   try {
     const ref = doc(db, 'products', id);
     const existing = await getDoc(ref);
-    const primaryImage = isSafeMediaUrl(product.imageUrl)
-      ? product.imageUrl
-      : VISUAL_ASSETS.earringsPedestal;
+    const primaryImage = product.imageUrl.trim();
+    if (!isSafeMediaUrl(primaryImage)) {
+      throw new Error('Selecione ou informe uma fotografia válida antes de guardar a peça.');
+    }
 
     const validGallery = Array.isArray(product.galleryUrls)
       ? product.galleryUrls.filter((u) => isSafeMediaUrl(u)).slice(0, 5)
       : [];
 
-    const priceAoa = Math.max(0, Math.round(product.priceAoa));
+    const priceAoa = Number.isFinite(product.priceAoa) ? Math.max(0, Math.round(product.priceAoa)) : 0;
+    const stock = Number.isFinite(product.stock) ? Math.max(0, Math.round(product.stock)) : 0;
+    const ownerConfirmed = Boolean(product.ownerConfirmed);
+    const active = Boolean(product.active);
+
+    if (active && (!ownerConfirmed || priceAoa <= 0)) {
+      throw new Error(
+        'Para publicar uma peça visível na loja é necessário confirmar os dados pela proprietária e definir um preço real superior a 0 Kz.',
+      );
+    }
+
     const isPromotion =
-      Boolean(product.isPromotion) ||
-      (typeof product.compareAtPriceAoa === 'number' && product.compareAtPriceAoa > priceAoa);
+      !active || !ownerConfirmed || priceAoa <= 0
+        ? false
+        : Boolean(product.isPromotion) ||
+          (typeof product.compareAtPriceAoa === 'number' && product.compareAtPriceAoa > priceAoa);
 
     const payload: Record<string, unknown> = {
       id,
@@ -194,13 +207,13 @@ export async function upsertProduct(
       name: sanitizeText(product.name, BLUEPRINT_LIMITS.nameMaxLength),
       categoryId: slugifyId(product.categoryId),
       categoryName: sanitizeText(product.categoryName, BLUEPRINT_LIMITS.categoryNameMaxLength),
-      description: sanitizeText(product.description, BLUEPRINT_LIMITS.descriptionMaxLength),
+      description: sanitizeText(product.description ?? '', BLUEPRINT_LIMITS.descriptionMaxLength),
       priceAoa,
-      stock: Math.max(0, Math.round(product.stock)),
+      stock,
       imageUrl: primaryImage,
       galleryUrls: validGallery.length > 0 ? validGallery : [primaryImage],
       featured: Boolean(product.featured),
-      isNew: product.isNew ?? !existing.exists(),
+      isNew: Boolean(product.isNew),
       isBestSeller: Boolean(product.isBestSeller),
       salesCount:
         typeof product.salesCount === 'number'
@@ -210,19 +223,20 @@ export async function upsertProduct(
             : 0,
       isPromotion,
       isOwnerSuggestion: Boolean(product.isOwnerSuggestion),
-      ownerConfirmed: Boolean(product.ownerConfirmed),
-      active: Boolean(product.active),
-      material: sanitizeText(
-        product.material || 'Banho dourado artesanal',
-        BLUEPRINT_LIMITS.materialMaxLength,
-      ),
+      ownerConfirmed,
+      active,
+      material: sanitizeText(product.material ?? '', BLUEPRINT_LIMITS.materialMaxLength),
       createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     if (product.specialCollection && product.specialCollection.trim()) {
       payload.specialCollection = sanitizeText(product.specialCollection, 80);
     }
-    if (typeof product.compareAtPriceAoa === 'number' && product.compareAtPriceAoa > priceAoa) {
+    if (
+      typeof product.compareAtPriceAoa === 'number' &&
+      product.compareAtPriceAoa > priceAoa &&
+      priceAoa > 0
+    ) {
       payload.compareAtPriceAoa = Math.round(product.compareAtPriceAoa);
     }
     await setDoc(ref, payload);
@@ -296,52 +310,144 @@ export async function fetchStockMovementsAdmin(): Promise<StockMovement[]> {
   }
 }
 
+export interface SeedCatalogResult {
+  createdCategories: number;
+  skippedCategories: number;
+  createdProducts: number;
+  skippedProducts: number;
+  createdSettings: boolean;
+}
+
 /**
- * Ação explícita da administração para inicializar categorias e peças de arranque no Firestore.
+ * Ação explícita e IDEMPOTENTE da administração para inicializar apenas os documentos
+ * em falta no Firestore (categorias base, modelos reais MOD-01..MOD-07 ocultos e definições
+ * gerais). Nunca sobrescreve documentos existentes nem inventa preços ou stock.
  */
-export async function seedInitialCatalogAdmin(): Promise<void> {
-  const path = 'products';
+export async function seedInitialCatalogAdmin(): Promise<SeedCatalogResult> {
+  let activePath = 'categories';
   try {
+    const [existingCatsSnap, existingProdsSnap, existingSettingsSnap] = await Promise.all([
+      getDocs(collection(db, 'categories')),
+      getDocs(collection(db, 'products')),
+      getDoc(doc(db, 'storeSettings', 'general')),
+    ]);
+
+    const existingCatIds = new Set(existingCatsSnap.docs.map((d) => d.id));
+    const existingProdIds = new Set(existingProdsSnap.docs.map((d) => d.id));
+    const existingProdSkus = new Set(
+      existingProdsSnap.docs
+        .map((d) => (d.data()?.sku as string | undefined)?.trim().toUpperCase())
+        .filter((s): s is string => Boolean(s)),
+    );
+
     const batch = writeBatch(db);
+    let createdCategories = 0;
+    let skippedCategories = 0;
+    let createdProducts = 0;
+    let skippedProducts = 0;
+    let createdSettings = false;
+    const targetPaths: string[] = [];
+
     for (const cat of INITIAL_CATEGORIES) {
+      if (existingCatIds.has(cat.id)) {
+        skippedCategories += 1;
+        continue;
+      }
       const catRef = doc(db, 'categories', cat.id);
       batch.set(catRef, {
-        ...cat,
+        id: cat.id,
+        name: cat.name,
+        slug: cat.slug,
+        description: cat.description,
+        imageUrl: cat.imageUrl,
+        displayOrder: cat.displayOrder,
+        active: cat.active,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      createdCategories += 1;
+      targetPaths.push(`categories/${cat.id}`);
     }
+
     for (const prod of ADMIN_TEMPLATE_PRODUCTS) {
+      const normalizedSku = (prod.sku || '').trim().toUpperCase();
+      if (existingProdIds.has(prod.id) || (normalizedSku && existingProdSkus.has(normalizedSku))) {
+        skippedProducts += 1;
+        continue;
+      }
       const prodRef = doc(db, 'products', prod.id);
       batch.set(prodRef, {
-        ...prod,
-        sku: `VA-${prod.id.slice(0, 8).toUpperCase()}`,
+        id: prod.id,
+        sku: prod.sku || `VA-${prod.id.slice(0, 8).toUpperCase()}`,
+        name: prod.name,
+        categoryId: prod.categoryId,
+        categoryName: prod.categoryName,
+        description: prod.description,
+        priceAoa: 0,
+        stock: 0,
+        imageUrl: prod.imageUrl,
+        galleryUrls: prod.galleryUrls && prod.galleryUrls.length > 0 ? prod.galleryUrls : [prod.imageUrl],
+        featured: false,
+        isNew: false,
+        isBestSeller: false,
         salesCount: 0,
+        isPromotion: false,
+        isOwnerSuggestion: false,
+        ownerConfirmed: false,
+        active: false,
+        material: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      createdProducts += 1;
+      targetPaths.push(`products/${prod.id}`);
     }
-    const settingsRef = doc(db, 'storeSettings', 'general');
-    batch.set(settingsRef, {
-      brandName: BRAND_INFO.name,
-      slogan: BRAND_INFO.slogan,
-      location: BRAND_INFO.location,
-      whatsapp: BRAND_INFO.whatsappDisplay,
-      contactEmail: BRAND_INFO.email,
-      currency: 'AOA',
-      paymentMethods: ['multicaixa_express', 'dinheiro_fisico'],
-      storageProvider: 'local_server',
-      logoVariant: 'horizontal',
-      businessHours: 'Segunda a Sábado · 08h30 às 18h00',
-      paymentInstructions:
-        'Multicaixa Express após confirmação pelo WhatsApp ou dinheiro físico no ato da entrega.',
-      lowStockThreshold: 5,
-      deliveryZones: DELIVERY_ZONES.map((z) => ({ ...z, active: true })),
-      updatedAt: serverTimestamp(),
-    });
+
+    if (!existingSettingsSnap.exists()) {
+      const settingsRef = doc(db, 'storeSettings', 'general');
+      batch.set(settingsRef, {
+        brandName: BRAND_INFO.name,
+        slogan: BRAND_INFO.slogan,
+        location: BRAND_INFO.location,
+        whatsapp: BRAND_INFO.whatsappDisplay,
+        contactEmail: BRAND_INFO.email,
+        currency: 'AOA',
+        paymentMethods: ['multicaixa_express', 'dinheiro_fisico'],
+        storageProvider: 'local_server',
+        logoVariant: 'horizontal',
+        businessHours: 'Segunda a Sábado · 08h30 às 18h00',
+        paymentInstructions:
+          'Multicaixa Express após confirmação pelo WhatsApp ou dinheiro físico no ato da entrega.',
+        lowStockThreshold: 5,
+        deliveryZones: DELIVERY_ZONES.map((z) => ({ ...z, active: true })),
+        updatedAt: serverTimestamp(),
+      });
+      createdSettings = true;
+      targetPaths.push('storeSettings/general');
+    }
+
+    if (targetPaths.length === 0) {
+      return {
+        createdCategories,
+        skippedCategories,
+        createdProducts,
+        skippedProducts,
+        createdSettings,
+      };
+    }
+
+    activePath = targetPaths.length <= 3 ? targetPaths.join(', ') : `batch(${targetPaths.length}): ${targetPaths.slice(0, 3).join(', ')}...`;
     await batch.commit();
+
+    return {
+      createdCategories,
+      skippedCategories,
+      createdProducts,
+      skippedProducts,
+      createdSettings,
+    };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, activePath);
   }
 }
 

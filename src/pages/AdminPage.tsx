@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Boxes,
   CreditCard,
-  Database,
   ExternalLink,
   FolderKanban,
   Gem,
@@ -58,7 +57,6 @@ import {
   fetchAllUsersAdmin,
   fetchStockMovementsAdmin,
   fetchStoreSettings,
-  seedInitialCatalogAdmin,
 } from '../services/boutiqueService';
 import type {
   Category,
@@ -73,6 +71,7 @@ interface AdminPageProps {
   categories: Category[];
   products: Product[];
   isUsingLiveFirestore: boolean;
+  hasFirestoreCategories?: boolean;
   initialSection?: AdminSection;
   onSectionChange?: (section: AdminSection) => void;
   onReloadCatalog: () => Promise<void>;
@@ -215,6 +214,7 @@ export function AdminPage({
   categories,
   products,
   isUsingLiveFirestore,
+  hasFirestoreCategories = true,
   initialSection = 'dashboard',
   onSectionChange,
   onReloadCatalog,
@@ -232,7 +232,7 @@ export function AdminPage({
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
 
   const [loadingData, setLoadingData] = useState(false);
-  const [seeding, setSeeding] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [stockFocusProductId, setStockFocusProductId] = useState<string | null>(null);
   const [studioHandoff, setStudioHandoff] = useState<StudioHandoffPayload | null>(null);
 
@@ -251,6 +251,7 @@ export function AdminPage({
   const loadAdminWorkspace = useCallback(async () => {
     if (!isAdmin || accessDecision !== 'granted') return;
     setLoadingData(true);
+    setWorkspaceError(null);
     try {
       const [liveOrders, liveMovements, liveUsers, liveSettings] = await Promise.all([
         fetchAllOrdersAdmin(),
@@ -267,7 +268,8 @@ export function AdminPage({
     } catch (error) {
       const msg =
         error instanceof Error ? error.message : 'Erro ao carregar dados administrativos.';
-      pushToast({ type: 'error', title: 'Erro no painel', description: msg });
+      setWorkspaceError(msg);
+      pushToast({ type: 'error', title: 'Erro ao carregar painel', description: msg });
     } finally {
       setLoadingData(false);
     }
@@ -280,24 +282,6 @@ export function AdminPage({
   const handleRefreshAll = async () => {
     await Promise.all([onReloadCatalog(), loadAdminWorkspace()]);
     pushToast({ type: 'info', title: 'Dados sincronizados com o Firestore' });
-  };
-
-  const handleSeedCatalog = async () => {
-    setSeeding(true);
-    try {
-      await seedInitialCatalogAdmin();
-      await Promise.all([onReloadCatalog(), loadAdminWorkspace()]);
-      pushToast({
-        type: 'success',
-        title: 'Catálogo base gravado no Firestore',
-        description: 'Categorias, peças iniciais e configurações oficiais estão ativas.',
-      });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Falha ao inicializar catálogo.';
-      pushToast({ type: 'error', title: 'Erro ao inicializar', description: msg });
-    } finally {
-      setSeeding(false);
-    }
   };
 
   const pendingOrdersCount = useMemo(
@@ -583,17 +567,6 @@ export function AdminPage({
           </div>
 
           <div className="flex items-center gap-2.5">
-            {!isUsingLiveFirestore && (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={() => void handleSeedCatalog()}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-60"
-              >
-                <Database className="w-3.5 h-3.5" />
-                <span>{seeding ? 'A gravar...' : 'Inicializar Catálogo Base'}</span>
-              </button>
-            )}
             <motion.button
               whileTap={{ scale: 0.97 }}
               type="button"
@@ -628,18 +601,26 @@ export function AdminPage({
                   {currentMeta.subtitle}
                 </p>
               </div>
-              {!isUsingLiveFirestore && (
+            </div>
+
+            {workspaceError && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#991B1B]/40 bg-[#FEF2F2] p-4 flex items-start justify-between gap-3"
+              >
+                <p className="text-xs sm:text-sm text-[#7F1D1D] break-words whitespace-pre-wrap leading-relaxed">
+                  {workspaceError}
+                </p>
                 <button
                   type="button"
-                  disabled={seeding}
-                  onClick={() => void handleSeedCatalog()}
-                  className="lg:hidden inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#C49343] text-white text-xs font-semibold"
+                  onClick={() => setWorkspaceError(null)}
+                  aria-label="Fechar erro"
+                  className="p-1 text-[#7F1D1D] hover:bg-[#FEE2E2] rounded-lg shrink-0"
                 >
-                  <Database className="w-4 h-4" />
-                  <span>{seeding ? 'A gravar...' : 'Inicializar Catálogo Base'}</span>
+                  <X className="w-4 h-4" />
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             <AnimatePresence mode="wait">
               <motion.div
@@ -664,6 +645,7 @@ export function AdminPage({
                     categories={categories}
                     products={products}
                     isUsingLiveFirestore={isUsingLiveFirestore}
+                    hasFirestoreCategories={hasFirestoreCategories}
                     storageProvider={storeSettings?.storageProvider || 'local_server'}
                     lowStockThreshold={lowStockThreshold}
                     onReloadCatalog={onReloadCatalog}

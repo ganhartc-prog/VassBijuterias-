@@ -1,5 +1,5 @@
 import { BRAND_INFO } from '../config/brand';
-import type { CartItem, PaymentMethod } from '../types';
+import type { PaymentMethod, Product } from '../types';
 
 export const BLUEPRINT_LIMITS = {
   idMaxLength: 128,
@@ -20,6 +20,33 @@ export const BLUEPRINT_LIMITS = {
 export function formatKz(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0;
   return `${safe.toLocaleString('pt-PT')} Kz`;
+}
+
+export const PRICE_PENDING_LABEL = 'Preço sob confirmação';
+
+export function isPricePending(
+  product: Pick<Product, 'priceAoa' | 'ownerConfirmed'> | null | undefined,
+): boolean {
+  if (!product) return true;
+  if (!Number.isFinite(product.priceAoa) || product.priceAoa <= 0) return true;
+  return !product.ownerConfirmed;
+}
+
+export function formatProductPriceLabel(
+  product: Pick<Product, 'priceAoa' | 'ownerConfirmed'>,
+): string {
+  return isPricePending(product) ? PRICE_PENDING_LABEL : formatKz(product.priceAoa);
+}
+
+export function isRealPromotion(
+  product: Pick<Product, 'priceAoa' | 'compareAtPriceAoa' | 'isPromotion' | 'ownerConfirmed'>,
+): boolean {
+  if (isPricePending(product)) return false;
+  return (
+    (typeof product.compareAtPriceAoa === 'number' &&
+      product.compareAtPriceAoa > product.priceAoa) ||
+    Boolean(product.isPromotion && product.priceAoa > 0)
+  );
 }
 
 export function sanitizeText(value: string, maxLength: number): string {
@@ -85,7 +112,7 @@ export function normalizeWhatsAppDigits(raw?: string): string {
 
 export interface WhatsAppOrderMessageInput {
   orderNumber: string;
-  items: Array<{ name: string; quantity: number; lineTotalAoa: number }>;
+  items: Array<{ name: string; sku?: string; quantity: number; lineTotalAoa: number }>;
   subtotalAoa: number;
   deliveryFeeAoa: number;
   deliveryOption?: string;
@@ -99,7 +126,8 @@ export interface WhatsAppOrderMessageInput {
 
 export function buildWhatsAppOrderMessage(params: WhatsAppOrderMessageInput): string {
   const productLines = params.items.map(
-    (item) => `- ${item.quantity}x ${item.name} — ${formatKz(item.lineTotalAoa)}`,
+    (item) =>
+      `- ${item.quantity}x ${item.name}${item.sku ? ` (${item.sku})` : ''} — ${formatKz(item.lineTotalAoa)}`,
   );
 
   const deliveryValueText =
@@ -157,6 +185,27 @@ export function buildWhatsAppContactUrl(message?: string, whatsappPhone?: string
   const defaultMsg =
     message ?? 'Olá VASS-ACESSÓRIOS! Gostaria de saber mais sobre as peças disponíveis.';
   return `https://wa.me/${digits}?text=${encodeURIComponent(defaultMsg)}`;
+}
+
+export function buildWhatsAppProductInquiryUrl(params: {
+  name: string;
+  sku?: string;
+  priceLabel: string;
+  quantity?: number;
+  whatsappPhone?: string;
+}): string {
+  const qty = Math.max(1, Math.round(params.quantity ?? 1));
+  const codePart = params.sku ? ` (Ref: ${params.sku})` : '';
+  const msg = [
+    'Olá VASS-ACESSÓRIOS!',
+    'Gostaria de consultar disponibilidade e confirmar a seguinte peça:',
+    `- Peça: ${params.name}${codePart}`,
+    `- Valor/Estado: ${params.priceLabel}`,
+    `- Quantidade pretendida: ${qty}`,
+    '',
+    'Aguardo confirmação para entrega/levantamento em Caála ou Huambo.',
+  ].join('\n');
+  return buildWhatsAppContactUrl(msg, params.whatsappPhone);
 }
 
 export function buildWhatsAppProofUrl(orderNumber: string, whatsappPhone?: string): string {

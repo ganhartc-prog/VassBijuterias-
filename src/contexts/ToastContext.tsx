@@ -22,9 +22,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     (toast: Omit<ToastMessage, 'id'>) => {
       const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+      const durationMs = toast.type === 'error' ? 12000 : 4500;
       window.setTimeout(() => {
         dismissToast(id);
-      }, 4500);
+      }, durationMs);
     },
     [dismissToast],
   );
@@ -34,13 +35,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"
+        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-md w-[calc(100%-2rem)] pointer-events-none"
       >
         <AnimatePresence initial={false}>
           {toasts.map((toast) => {
             const borderStyle =
               toast.type === 'error'
-                ? 'border-[#991B1B]/30 bg-white text-[#11100F]'
+                ? 'border-[#991B1B]/40 bg-white text-[#11100F]'
                 : toast.type === 'success'
                   ? 'border-[#C49343] bg-white text-[#11100F]'
                   : 'border-[#EBD5C1] bg-white text-[#11100F]';
@@ -49,7 +50,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               toast.type === 'error'
                 ? 'text-[#991B1B]'
                 : toast.type === 'success'
-                  ? 'text-[#C49343]'
+                  ? 'text-[#7A5114]'
                   : 'text-[#50382D]';
 
             return (
@@ -60,10 +61,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                 initial="hidden"
                 animate="visible"
                 exit="exit"
-                role="status"
-                className={`pointer-events-auto rounded-xl border px-4 py-3 shadow-lg flex items-start justify-between gap-3 ${borderStyle}`}
+                role={toast.type === 'error' ? 'alert' : 'status'}
+                className={`pointer-events-auto rounded-xl border px-4 py-3 shadow-lg flex items-start justify-between gap-3 max-h-[50vh] overflow-y-auto ${borderStyle}`}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className={`text-xs font-semibold uppercase tracking-wider ${labelColor}`}>
                     {toast.type === 'error'
                       ? 'Atenção'
@@ -71,15 +72,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
                         ? 'Confirmado'
                         : 'Informação'}
                   </p>
-                  <p className="text-sm font-medium text-[#11100F] mt-0.5">{toast.title}</p>
+                  <p className="text-sm font-medium text-[#11100F] mt-0.5 break-words">
+                    {toast.title}
+                  </p>
                   {toast.description && (
-                    <p className="text-xs text-[#50382D] mt-0.5">{toast.description}</p>
+                    <p className="text-xs text-[#50382D] mt-1 leading-relaxed break-words whitespace-pre-wrap">
+                      {toast.description}
+                    </p>
                   )}
                 </div>
                 <button
                   type="button"
                   onClick={() => dismissToast(toast.id)}
-                  className="text-xs text-[#50382D] hover:text-[#11100F] shrink-0 px-1.5 py-0.5 transition-colors"
+                  className="text-xs font-medium text-[#50382D] hover:text-[#11100F] shrink-0 px-1.5 py-0.5 transition-colors"
                   aria-label="Fechar notificação"
                 >
                   Fechar

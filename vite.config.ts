@@ -162,7 +162,7 @@ export default defineConfig(() => {
             if (rawStorefrontUrl && /^https?:\/\//i.test(rawStorefrontUrl)) {
               const normalizedOrigin = rawStorefrontUrl.replace(/\/+$/, '');
               return html.replace(
-                /https:\/\/ais-pre-z2scuw4kixwc7kvaizzahi-528042541265\.europe-west3\.run\.app/g,
+                /https:\/\/vassbijuterias\.vsb-ao\.workers\.dev/g,
                 normalizedOrigin,
               );
             }
@@ -220,7 +220,7 @@ export default defineConfig(() => {
               const updatedSitemap = fs
                 .readFileSync(sitemapSrc, 'utf-8')
                 .replace(
-                  /https:\/\/ais-pre-z2scuw4kixwc7kvaizzahi-528042541265\.europe-west3\.run\.app/g,
+                  /https:\/\/vassbijuterias\.vsb-ao\.workers\.dev/g,
                   normalizedOrigin,
                 );
               fs.writeFileSync(sitemapSrc, updatedSitemap, 'utf-8');

@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Eye, Heart, ShoppingBag } from 'lucide-react';
+import { Check, Eye, Heart, MessageCircle, ShoppingBag } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { LUXURY_EASE } from '../animations/motionPresets';
 import { useCart } from '../contexts/CartContext';
 import { useFavorites } from '../contexts/FavoritesContext';
 import type { Product } from '../types';
-import { formatKz } from '../utils/formatters';
+import {
+  PRICE_PENDING_LABEL,
+  buildWhatsAppProductInquiryUrl,
+  formatKz,
+  isPricePending,
+  isRealPromotion,
+} from '../utils/formatters';
 import { SafeImage } from './SafeImage';
 
 interface ProductCardProps {
@@ -19,11 +25,13 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
   const [justAdded, setJustAdded] = useState(false);
 
   const favorited = isFavorite(product.id);
+  const pricePending = isPricePending(product);
   const hasPromoPrice =
+    !pricePending &&
     typeof product.compareAtPriceAoa === 'number' &&
     product.compareAtPriceAoa > product.priceAoa;
-  const isPromo = Boolean(product.isPromotion) || hasPromoPrice;
-  const outOfStock = product.stock <= 0;
+  const isPromo = isRealPromotion(product);
+  const outOfStock = !pricePending && product.stock <= 0;
 
   const secondaryImage = product.galleryUrls?.find(
     (url) => url && url !== product.imageUrl,
@@ -36,10 +44,17 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
   }, [justAdded]);
 
   const handleQuickAdd = () => {
-    if (outOfStock) return;
+    if (outOfStock || pricePending) return;
     addItem(product, 1);
     setJustAdded(true);
   };
+
+  const whatsappInquiryUrl = buildWhatsAppProductInquiryUrl({
+    name: product.name,
+    sku: product.sku,
+    priceLabel: pricePending ? PRICE_PENDING_LABEL : formatKz(product.priceAoa),
+    quantity: 1,
+  });
 
   return (
     <article className="group bg-white border border-[#EBD5C1] rounded-2xl overflow-hidden flex flex-col justify-between transition-[transform,box-shadow,border-color] duration-300 hover:-translate-y-0.5 hover:shadow-sm hover:border-[#C49343]/60">
@@ -108,11 +123,13 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
                 outOfStock ? 'text-[#991B1B] font-medium' : 'text-[#50382D]'
               }`}
             >
-              {outOfStock
-                ? 'Esgotado'
-                : product.stock <= 3
-                  ? `Últimas ${product.stock} un.`
-                  : `${product.stock} em stock`}
+              {pricePending
+                ? 'Disponibilidade sob consulta'
+                : outOfStock
+                  ? 'Esgotado'
+                  : product.stock <= 3
+                    ? `Últimas ${product.stock} un.`
+                    : `${product.stock} em stock`}
             </span>
             {isPromo && (
               <>
@@ -152,13 +169,21 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
 
       <div className="px-5 pb-5 pt-3 border-t border-[#EBD5C1]/60 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-display text-lg font-semibold text-[#11100F] tabular-nums">
-            {formatKz(product.priceAoa)}
-          </p>
-          {hasPromoPrice && product.compareAtPriceAoa && (
-            <p className="text-xs text-[#50382D]/70 line-through tabular-nums">
-              {formatKz(product.compareAtPriceAoa)}
+          {pricePending ? (
+            <p className="text-xs font-semibold text-[#50382D] leading-snug">
+              {PRICE_PENDING_LABEL}
             </p>
+          ) : (
+            <>
+              <p className="font-display text-lg font-semibold text-[#11100F] tabular-nums">
+                {formatKz(product.priceAoa)}
+              </p>
+              {hasPromoPrice && product.compareAtPriceAoa && (
+                <p className="text-xs text-[#50382D]/70 line-through tabular-nums">
+                  {formatKz(product.compareAtPriceAoa)}
+                </p>
+              )}
+            </>
           )}
         </div>
 
@@ -172,45 +197,57 @@ export function ProductCard({ product, onSelectProduct }: ProductCardProps) {
             <Eye className="w-3.5 h-3.5" />
             <span>Detalhes</span>
           </button>
-          <motion.button
-            whileTap={outOfStock ? undefined : { scale: 0.96 }}
-            type="button"
-            disabled={outOfStock}
-            onClick={handleQuickAdd}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-              justAdded
-                ? 'bg-[#11100F]'
-                : 'bg-[#C49343] hover:bg-[#50382D]'
-            }`}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              {justAdded ? (
-                <motion.span
-                  key="added"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14, ease: LUXURY_EASE }}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5 text-[#E5BD70]" />
-                  <span>Adicionado</span>
-                </motion.span>
-              ) : (
-                <motion.span
-                  key="add"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14, ease: LUXURY_EASE }}
-                  className="inline-flex items-center gap-1.5"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  <span>{outOfStock ? 'Esgotado' : 'Adicionar'}</span>
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </motion.button>
+          {pricePending ? (
+            <a
+              href={whatsappInquiryUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#11100F] text-[#FAF5EF] text-xs font-semibold hover:bg-[#50382D] transition-colors whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-[#E5BD70]" />
+              <span>Consultar</span>
+            </a>
+          ) : (
+            <motion.button
+              whileTap={outOfStock ? undefined : { scale: 0.96 }}
+              type="button"
+              disabled={outOfStock}
+              onClick={handleQuickAdd}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                justAdded
+                  ? 'bg-[#11100F]'
+                  : 'bg-[#8B5A12] hover:bg-[#11100F]'
+              }`}
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                {justAdded ? (
+                  <motion.span
+                    key="added"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.14, ease: LUXURY_EASE }}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5 text-[#E5BD70]" />
+                    <span>Adicionado</span>
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key="add"
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.14, ease: LUXURY_EASE }}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>{outOfStock ? 'Esgotado' : 'Adicionar'}</span>
+                  </motion.span>
+                )}
+              </AnimatePresence>
+            </motion.button>
+          )}
         </div>
       </div>
     </article>

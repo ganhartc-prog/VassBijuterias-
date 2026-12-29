@@ -4,4 +4,4 @@ Disallow: /admin
 Disallow: /admin/
 Disallow: /api/
 
-Sitemap: https://ais-pre-z2scuw4kixwc7kvaizzahi-528042541265.europe-west3.run.app/sitemap.xml
+Sitemap: https://vassbijuterias.vsb-ao.workers.dev/sitemap.xml

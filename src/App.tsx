@@ -103,8 +103,16 @@ function BoutiqueAppRouter() {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [collectionTab, setCollectionTab] = useState<CatalogCollectionTab>('todos');
 
-  const { categories, products, storeSettings, loading, error, isUsingLiveFirestore, reload } =
-    useBoutiqueCatalog();
+  const {
+    categories,
+    products,
+    storeSettings,
+    loading,
+    error,
+    isUsingLiveFirestore,
+    hasFirestoreCategories,
+    reload,
+  } = useBoutiqueCatalog();
   const { syncCatalogProducts, openDrawerToStep } = useCart();
 
   useEffect(() => {
@@ -185,11 +193,47 @@ function BoutiqueAppRouter() {
       isAuthorizedEmail: isAuthorizedAdminEmail(user?.email),
       backendVerified: backendAdminVerified,
     });
+    const nextStorageKey = 'vass_admin_next_path';
+    const currentPath = window.location.pathname;
     const redirectTarget = resolveAdminRedirectPathname({
-      pathname: window.location.pathname,
+      pathname: currentPath,
       accessDecision,
     });
-    if (redirectTarget && window.location.pathname !== redirectTarget) {
+
+    if (
+      accessDecision === 'unauthenticated' &&
+      redirectTarget === '/admin/login' &&
+      currentPath !== '/admin' &&
+      currentPath !== '/admin/' &&
+      currentPath !== '/admin/login'
+    ) {
+      try {
+        window.sessionStorage.setItem(nextStorageKey, currentPath);
+      } catch {
+        // Ignora indisponibilidade de sessionStorage
+      }
+    }
+
+    if (accessDecision === 'granted' && (currentPath === '/admin/login' || currentPath === '/admin' || currentPath === '/admin/')) {
+      let savedNext: string | null = null;
+      try {
+        savedNext = window.sessionStorage.getItem(nextStorageKey);
+        if (savedNext) window.sessionStorage.removeItem(nextStorageKey);
+      } catch {
+        savedNext = null;
+      }
+      if (savedNext && savedNext.startsWith('/admin/') && savedNext !== '/admin/login') {
+        const parsedNext = parseAppPathname(savedNext);
+        const canonicalNext = buildAdminPathname(parsedNext.adminSection);
+        if (window.location.pathname !== canonicalNext) {
+          window.history.replaceState({}, '', canonicalNext);
+        }
+        setAdminSection(parsedNext.adminSection);
+        return;
+      }
+    }
+
+    if (redirectTarget && currentPath !== redirectTarget) {
       window.history.replaceState({}, '', redirectTarget);
       const parsed = parseAppPathname(redirectTarget);
       setAdminSection(parsed.adminSection);
@@ -269,6 +313,7 @@ function BoutiqueAppRouter() {
             categories={categories}
             products={products}
             isUsingLiveFirestore={isUsingLiveFirestore}
+            hasFirestoreCategories={hasFirestoreCategories}
             initialSection={adminSection}
             onSectionChange={handleAdminSectionChange}
             onReloadCatalog={reload}

@@ -497,3 +497,40 @@ export const REAL_EARRING_MODELS: RealEarringModel[] = [
     pendingFields: ['Nome oficial', 'Preço em Kz', 'Material exato', 'Quantidade em stock'],
   },
 ];
+
+/**
+ * Constrói os rascunhos base do catálogo a partir dos 7 modelos reais fotografados (MOD-01 a MOD-07).
+ * Fonte única de verdade: sem preços inventados, sem stock inventado e ocultos por defeito
+ * até confirmação explícita da proprietária no painel administrativo.
+ */
+export function buildRealCatalogSeedProducts() {
+  return REAL_EARRING_MODELS.map((model) => {
+    const gallery = [
+      model.studioImageUrl,
+      model.alternateStudioImageUrl,
+      model.macroDetailImageUrl,
+    ].filter((u): u is string => Boolean(u));
+
+    return {
+      id: model.suggestedProductId,
+      sku: `VA-${model.modelCode}`,
+      name: model.provisionalVisualTitle,
+      categoryId: model.categoryId,
+      categoryName: model.categoryName,
+      description: model.visualSummary,
+      priceAoa: 0,
+      stock: 0,
+      imageUrl: model.studioImageUrl,
+      galleryUrls: gallery.length > 0 ? gallery : [model.studioImageUrl],
+      featured: false,
+      isNew: false,
+      isBestSeller: false,
+      salesCount: 0,
+      isPromotion: false,
+      isOwnerSuggestion: false,
+      ownerConfirmed: false,
+      active: false,
+      material: '',
+    };
+  });
+}

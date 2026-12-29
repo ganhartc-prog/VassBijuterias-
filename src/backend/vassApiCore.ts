@@ -99,12 +99,12 @@ export function resolveAllowedCorsOrigin(
         return trimmed;
       }
       const workerHostMatch = reqUrlObj.hostname.match(
-        /^(?:[a-z0-9-]+-)?vass-acessorios(?:-admin)?\.([a-z0-9-]+)\.workers\.dev$/i,
+        /^(?:[a-z0-9-]+-)?(?:vassbijuterias|vass-acessorios)(?:-admin)?\.([a-z0-9-]+)\.workers\.dev$/i,
       );
       if (workerHostMatch) {
         const accountSubdomain = workerHostMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const siblingWorkerPattern = new RegExp(
-          `^https:\\/\\/(?:[a-z0-9-]+-)?vass-acessorios(?:-admin)?\\.${accountSubdomain}\\.workers\\.dev$`,
+          `^https:\\/\\/(?:[a-z0-9-]+-)?(?:vassbijuterias|vass-acessorios)(?:-admin)?\\.${accountSubdomain}\\.workers\\.dev$`,
           'i',
         );
         if (siblingWorkerPattern.test(trimmed)) {

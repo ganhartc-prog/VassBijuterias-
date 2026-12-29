@@ -15,21 +15,30 @@ const storageRulesText = fs.readFileSync(storageRulesPath, 'utf-8');
 assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
 assert.match(storageRulesText, /match \/\{allPaths=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
 
-// 2. Verified email & exclusive test admin gate (rotaao.inc@gmail.com only)
+// 2. Verified email & explicit 3-admin allowlist gate
 assert.match(rulesText, /request\.auth\.token\.email_verified == true/);
-assert.match(rulesText, /request\.auth\.token\.email == 'rotaao\.inc@gmail\.com'/);
-assert.ok(
-  !rulesText.includes('ameliaernesto55@gmail.com'),
-  'ameliaernesto55@gmail.com must NOT be authorized in firestore.rules during test phase',
-);
+for (const allowedEmail of [
+  'rotaao.inc@gmail.com',
+  'ameliaernesto55@gmail.com',
+  'domingosfelisminoernesto@gmail.com',
+]) {
+  assert.ok(
+    rulesText.includes(`'${allowedEmail}'`),
+    `${allowedEmail} must be authorized in firestore.rules`,
+  );
+  assert.ok(
+    storageRulesText.includes(`'${allowedEmail}'`),
+    `${allowedEmail} must be authorized in storage.rules`,
+  );
+}
+assert.match(rulesText, /request\.auth\.token\.email\.lower\(\) in \[/);
 assert.ok(
   !rulesText.includes('fed.tech1002@gmail.com'),
   'fed.tech1002@gmail.com must NOT be authorized in firestore.rules',
 );
 
 assert.match(storageRulesText, /request\.auth\.token\.email_verified == true/);
-assert.match(storageRulesText, /request\.auth != null && request\.auth\.token\.email == 'rotaao\.inc@gmail\.com'/);
-assert.ok(!storageRulesText.includes('ameliaernesto55@gmail.com'));
+assert.match(storageRulesText, /request\.auth\.token\.email\.lower\(\) in \[/);
 assert.ok(!storageRulesText.includes('fed.tech1002@gmail.com'));
 assert.match(storageRulesText, /allow create, update: if isVerifiedAdmin\(\)/);
 assert.match(storageRulesText, /allow delete: if isVerifiedAdmin\(\)/);
@@ -107,5 +116,5 @@ assert.match(rulesText, /'compositionStyle'/);
 assert.match(rulesText, /'isPrimaryProductPhoto'/);
 
 console.log(
-  'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e acesso exclusivo rotaao.inc@gmail.com).',
+  'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e allowlist dos 3 administradores).',
 );

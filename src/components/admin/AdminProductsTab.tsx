@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { VISUAL_ASSETS } from '../../config/brand';
+import { REAL_EARRING_MODELS } from '../../config/realProductCatalog';
 import { useToast } from '../../contexts/ToastContext';
 import {
   removeProduct,
@@ -19,13 +20,20 @@ import {
 } from '../../services/boutiqueService';
 import { uploadBoutiqueImage } from '../../services/storageService';
 import type { Category, Product, StorageProvider } from '../../types';
-import { formatKz, isSafeMediaUrl } from '../../utils/formatters';
+import {
+  formatKz,
+  formatProductPriceLabel,
+  isPricePending,
+  isSafeMediaUrl,
+} from '../../utils/formatters';
 import { SafeImage } from '../SafeImage';
+import { AdminSeedConfirmModal } from './AdminSeedConfirmModal';
 
 interface AdminProductsTabProps {
   categories: Category[];
   products: Product[];
   isUsingLiveFirestore: boolean;
+  hasFirestoreCategories?: boolean;
   storageProvider: StorageProvider;
   lowStockThreshold: number;
   onReloadCatalog: () => Promise<void>;
@@ -55,6 +63,7 @@ export function AdminProductsTab({
   categories,
   products,
   isUsingLiveFirestore,
+  hasFirestoreCategories = true,
   storageProvider,
   lowStockThreshold,
   onReloadCatalog,
@@ -65,25 +74,27 @@ export function AdminProductsTab({
   const [editingId, setEditingId] = useState('');
   const [sku, setSku] = useState('');
   const [name, setName] = useState('');
-  const [categoryId, setCategoryId] = useState(categories[0]?.id ?? 'brincos');
-  const [regularPriceAoa, setRegularPriceAoa] = useState('7500');
+  const [categoryId, setCategoryId] = useState('');
+  const [regularPriceAoa, setRegularPriceAoa] = useState('');
   const [promoPriceAoa, setPromoPriceAoa] = useState('');
-  const [stock, setStock] = useState('10');
-  const [material, setMaterial] = useState('Banho dourado artesanal');
+  const [stock, setStock] = useState('');
+  const [material, setMaterial] = useState('');
   const [description, setDescription] = useState('');
-  const [imageUrl, setImageUrl] = useState<string>(VISUAL_ASSETS.earringsPedestal);
+  const [imageUrl, setImageUrl] = useState('');
   const [galleryUrls, setGalleryUrls] = useState<string[]>([]);
   const [extraPhotoUrl, setExtraPhotoUrl] = useState('');
-  const [featured, setFeatured] = useState(true);
-  const [isNew, setIsNew] = useState(true);
+  const [featured, setFeatured] = useState(false);
+  const [isNew, setIsNew] = useState(false);
   const [isOwnerSuggestion, setIsOwnerSuggestion] = useState(false);
   const [specialCollection, setSpecialCollection] = useState('');
-  const [ownerConfirmed, setOwnerConfirmed] = useState(true);
-  const [active, setActive] = useState(true);
+  const [ownerConfirmed, setOwnerConfirmed] = useState(false);
+  const [active, setActive] = useState(false);
 
   const [savingProduct, setSavingProduct] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const [seedModalOpen, setSeedModalOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCategory, setFilterCategory] = useState('all');
@@ -95,21 +106,22 @@ export function AdminProductsTab({
     setEditingId('');
     setSku('');
     setName('');
-    setCategoryId(categories[0]?.id ?? 'brincos');
-    setRegularPriceAoa('7500');
+    setCategoryId('');
+    setRegularPriceAoa('');
     setPromoPriceAoa('');
-    setStock('10');
-    setMaterial('Banho dourado artesanal');
+    setStock('');
+    setMaterial('');
     setDescription('');
-    setImageUrl(VISUAL_ASSETS.earringsPedestal);
+    setImageUrl('');
     setGalleryUrls([]);
     setExtraPhotoUrl('');
-    setFeatured(true);
-    setIsNew(true);
+    setFeatured(false);
+    setIsNew(false);
     setIsOwnerSuggestion(false);
     setSpecialCollection('');
-    setOwnerConfirmed(true);
-    setActive(true);
+    setOwnerConfirmed(false);
+    setActive(false);
+    setActionError(null);
   };
 
   const loadProductIntoForm = (product: Product, asDuplicate = false) => {
@@ -125,12 +137,13 @@ export function AdminProductsTab({
     const hasPromo =
       typeof product.compareAtPriceAoa === 'number' &&
       product.compareAtPriceAoa > product.priceAoa;
-    setRegularPriceAoa(String(hasPromo ? product.compareAtPriceAoa : product.priceAoa));
-    setPromoPriceAoa(hasPromo ? String(product.priceAoa) : '');
+    const rawBase = hasPromo ? product.compareAtPriceAoa : product.priceAoa;
+    setRegularPriceAoa(rawBase && rawBase > 0 ? String(rawBase) : '');
+    setPromoPriceAoa(hasPromo && product.priceAoa > 0 ? String(product.priceAoa) : '');
 
-    setStock(String(product.stock));
-    setMaterial(product.material);
-    setDescription(product.description);
+    setStock(product.stock > 0 || product.ownerConfirmed ? String(product.stock) : '');
+    setMaterial(product.material ?? '');
+    setDescription(product.description ?? '');
     setImageUrl(product.imageUrl);
     setGalleryUrls(
       (product.galleryUrls ?? []).filter((u) => u !== product.imageUrl),
@@ -139,8 +152,9 @@ export function AdminProductsTab({
     setIsNew(Boolean(product.isNew));
     setIsOwnerSuggestion(Boolean(product.isOwnerSuggestion));
     setSpecialCollection(product.specialCollection ?? '');
-    setOwnerConfirmed(product.ownerConfirmed ?? true);
-    setActive(product.active);
+    setOwnerConfirmed(Boolean(product.ownerConfirmed));
+    setActive(Boolean(product.active));
+    setActionError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -200,26 +214,78 @@ export function AdminProductsTab({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !description.trim()) {
-      pushToast({
-        type: 'error',
-        title: 'Campos obrigatórios em falta',
-        description: 'Preencha o nome e a descrição da peça.',
-      });
+    setActionError(null);
+
+    if (!name.trim()) {
+      const msg = 'Indique o nome da peça antes de guardar.';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Nome obrigatório', description: msg });
       return;
     }
 
-    const basePrice = Math.max(0, Math.round(Number(regularPriceAoa) || 0));
-    const parsedPromo = Math.round(Number(promoPriceAoa) || 0);
-    const hasValidPromo = promoPriceAoa.trim() !== '' && parsedPromo > 0 && parsedPromo < basePrice;
-
-    if (promoPriceAoa.trim() !== '' && parsedPromo >= basePrice) {
-      pushToast({
-        type: 'error',
-        title: 'Preço promocional inválido',
-        description: 'O preço promocional deve ser inferior ao preço base.',
-      });
+    if (!categoryId.trim()) {
+      const msg = 'Selecione a categoria correspondente à peça.';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Categoria obrigatória', description: msg });
       return;
+    }
+
+    if (!imageUrl.trim() || !isSafeMediaUrl(imageUrl)) {
+      const msg = 'Selecione ou carregue uma fotografia válida antes de guardar a peça.';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Fotografia obrigatória', description: msg });
+      return;
+    }
+
+    const basePriceTrimmed = regularPriceAoa.trim();
+    const basePrice = basePriceTrimmed === '' ? 0 : Math.round(Number(basePriceTrimmed));
+    if (basePriceTrimmed !== '' && (!Number.isFinite(basePrice) || basePrice < 0)) {
+      const msg = 'Informe um preço base válido em Kz (0 ou superior).';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Preço inválido', description: msg });
+      return;
+    }
+
+    const stockTrimmed = stock.trim();
+    const parsedStock = stockTrimmed === '' ? 0 : Math.round(Number(stockTrimmed));
+    if (stockTrimmed !== '' && (!Number.isFinite(parsedStock) || parsedStock < 0)) {
+      const msg = 'Informe uma quantidade de stock válida (número inteiro ≥ 0).';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Stock inválido', description: msg });
+      return;
+    }
+
+    const promoTrimmed = promoPriceAoa.trim();
+    const parsedPromo = promoTrimmed === '' ? 0 : Math.round(Number(promoTrimmed));
+    if (promoTrimmed !== '' && (!Number.isFinite(parsedPromo) || parsedPromo <= 0 || basePrice <= 0 || parsedPromo >= basePrice)) {
+      const msg = 'Para definir promoção, o preço base tem de ser > 0 Kz e o preço promocional inferior ao preço base.';
+      setActionError(msg);
+      pushToast({ type: 'error', title: 'Preço promocional inválido', description: msg });
+      return;
+    }
+    const hasValidPromo = promoTrimmed !== '' && parsedPromo > 0 && parsedPromo < basePrice;
+
+    if (active) {
+      if (!ownerConfirmed) {
+        const msg =
+          'Para mostrar a peça na loja pública, confirme a caixa "Nome, preço e stock confirmados pela proprietária" ou guarde-a como oculta.';
+        setActionError(msg);
+        pushToast({ type: 'error', title: 'Confirmação em falta', description: msg });
+        return;
+      }
+      if (basePrice <= 0) {
+        const msg =
+          'Para publicar a peça visível na loja, informe o preço real em Kz (> 0) ou desmarque "Produto ativo na loja" para guardar como rascunho oculto.';
+        setActionError(msg);
+        pushToast({ type: 'error', title: 'Preço real obrigatório', description: msg });
+        return;
+      }
+      if (stockTrimmed === '') {
+        const msg = 'Para publicar a peça visível na loja, informe o stock real (0 ou superior).';
+        setActionError(msg);
+        pushToast({ type: 'error', title: 'Stock real obrigatório', description: msg });
+        return;
+      }
     }
 
     setSavingProduct(true);
@@ -229,35 +295,45 @@ export function AdminProductsTab({
       await upsertProduct({
         id: editingId,
         sku: sku.trim() || undefined,
-        name,
+        name: name.trim(),
         categoryId,
         categoryName: cat?.name ?? 'Acessórios',
-        description,
+        description: description.trim(),
         priceAoa: hasValidPromo ? parsedPromo : basePrice,
         compareAtPriceAoa: hasValidPromo ? basePrice : undefined,
-        stock: Number(stock) || 0,
+        stock: parsedStock,
         imageUrl,
         galleryUrls: finalGallery,
-        featured,
-        isNew,
-        isPromotion: hasValidPromo,
-        isOwnerSuggestion,
+        featured: active ? featured : false,
+        isNew: active ? isNew : false,
+        isPromotion: active ? hasValidPromo : false,
+        isOwnerSuggestion: active ? isOwnerSuggestion : false,
         specialCollection: specialCollection.trim() || undefined,
         ownerConfirmed,
         active,
-        material,
+        material: material.trim(),
       });
       await onReloadCatalog();
+      const wasActive = active;
+      const wasEditing = Boolean(editingId);
       resetForm();
       pushToast({
         type: 'success',
-        title: editingId ? 'Peça atualizada no catálogo' : 'Nova peça publicada',
+        title: wasEditing
+          ? wasActive
+            ? 'Peça atualizada na loja'
+            : 'Peça atualizada (oculta)'
+          : wasActive
+            ? 'Nova peça publicada na loja'
+            : 'Peça guardada como oculta (rascunho)',
       });
     } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao guardar produto.';
+      setActionError(msg);
       pushToast({
         type: 'error',
         title: 'Erro ao guardar peça',
-        description: error instanceof Error ? error.message : 'Erro ao guardar produto.',
+        description: msg,
       });
     } finally {
       setSavingProduct(false);
@@ -284,20 +360,64 @@ export function AdminProductsTab({
     }
   };
 
+  const existingCategoryIds = useMemo(
+    () => new Set(hasFirestoreCategories ? categories.map((c) => c.id) : []),
+    [categories, hasFirestoreCategories],
+  );
+  const existingProductIds = useMemo(
+    () => new Set(products.map((p) => p.id)),
+    [products],
+  );
+  const existingProductSkus = useMemo(
+    () =>
+      new Set(
+        products
+          .map((p) => (p.sku ?? '').trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    [products],
+  );
+  const missingSeedModelsCount = useMemo(
+    () =>
+      REAL_EARRING_MODELS.filter(
+        (m) =>
+          !existingProductIds.has(m.suggestedProductId) &&
+          !existingProductSkus.has(`VA-${m.modelCode}`.toUpperCase()),
+      ).length,
+    [existingProductIds, existingProductSkus],
+  );
+  const showSeedButton =
+    !isUsingLiveFirestore || !hasFirestoreCategories || missingSeedModelsCount > 0;
+
   const handleSeedCatalog = async () => {
     setSeeding(true);
+    setActionError(null);
     try {
-      await seedInitialCatalogAdmin();
+      const result = await seedInitialCatalogAdmin();
       await onReloadCatalog();
+      setSeedModalOpen(false);
+      const summary = [
+        result.createdCategories > 0
+          ? `${result.createdCategories} categoria(s) criada(s)`
+          : `${result.skippedCategories} categoria(s) já existente(s)`,
+        result.createdProducts > 0
+          ? `${result.createdProducts} modelo(s) real(is) criado(s) como oculto(s)`
+          : `${result.skippedProducts} modelo(s) real(is) já existente(s)`,
+        result.createdSettings ? 'definições gerais criadas' : 'definições preservadas',
+      ].join(' · ');
       pushToast({
         type: 'success',
-        title: 'Catálogo base gravado no Firestore',
+        title: 'Catálogo base inicializado',
+        description: summary,
       });
     } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Falha ao inicializar catálogo.';
+      setActionError(msg);
+      setSeedModalOpen(false);
       pushToast({
         type: 'error',
-        title: 'Erro ao inicializar',
-        description: error instanceof Error ? error.message : 'Falha ao inicializar catálogo.',
+        title: 'Erro ao inicializar catálogo base',
+        description: msg,
       });
     } finally {
       setSeeding(false);
@@ -332,21 +452,47 @@ export function AdminProductsTab({
             Gestão de Produtos
           </h2>
           <p className="text-xs text-[#50382D]">
-            Crie, edite, duplique ou organize as peças publicadas na loja em Kz.
+            Crie, edite ou confirme as peças reais. Novas peças são guardadas como ocultas até
+            preço e stock confirmados pela proprietária.
           </p>
         </div>
-        {!isUsingLiveFirestore && (
+        {showSeedButton && (
           <button
             type="button"
             disabled={seeding}
-            onClick={() => void handleSeedCatalog()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-60 self-start"
+            onClick={() => setSeedModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#11100F] text-[#FAF5EF] text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-60 self-start"
           >
-            <Database className="w-4 h-4" />
-            <span>{seeding ? 'A gravar...' : 'Inicializar Catálogo Base'}</span>
+            <Database className="w-4 h-4 text-[#E5BD70]" />
+            <span>
+              {seeding
+                ? 'A gravar...'
+                : missingSeedModelsCount > 0 && isUsingLiveFirestore
+                  ? `Inicializar Modelos em Falta (${missingSeedModelsCount})`
+                  : 'Inicializar Catálogo Base'}
+            </span>
           </button>
         )}
       </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#991B1B]/40 bg-[#FEF2F2] p-4 flex items-start justify-between gap-3"
+        >
+          <p className="text-xs sm:text-sm text-[#7F1D1D] break-words whitespace-pre-wrap leading-relaxed">
+            {actionError}
+          </p>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="Fechar erro"
+            className="p-1 text-[#7F1D1D] hover:bg-[#FEE2E2] rounded-lg shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Formulário Completo de Produto */}
@@ -402,12 +548,13 @@ export function AdminProductsTab({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#50382D] mb-1">Categoria</label>
+              <label className="block text-xs font-medium text-[#50382D] mb-1">Categoria *</label>
               <select
                 value={categoryId}
                 onChange={(e) => setCategoryId(e.target.value)}
                 className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm"
               >
+                <option value="">Selecionar categoria...</option>
                 {categories.map((cat) => (
                   <option key={cat.id} value={cat.id}>
                     {cat.name}
@@ -417,14 +564,14 @@ export function AdminProductsTab({
             </div>
             <div>
               <label className="block text-xs font-medium text-[#50382D] mb-1">
-                Quantidade em stock
+                Stock real (un.)
               </label>
               <input
                 type="number"
                 min={0}
-                required
                 value={stock}
                 onChange={(e) => setStock(e.target.value)}
+                placeholder="Ex.: 0, 3, 5..."
                 className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm tabular-nums"
               />
             </div>
@@ -438,9 +585,9 @@ export function AdminProductsTab({
               <input
                 type="number"
                 min={0}
-                required
                 value={regularPriceAoa}
                 onChange={(e) => setRegularPriceAoa(e.target.value)}
+                placeholder="Deixar vazio se pendente"
                 className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm tabular-nums"
               />
             </div>
@@ -461,26 +608,28 @@ export function AdminProductsTab({
 
           <div>
             <label className="block text-xs font-medium text-[#50382D] mb-1">
-              Material / Acabamento
+              Material / Acabamento (opcional até confirmar)
             </label>
             <input
               type="text"
               maxLength={80}
               value={material}
               onChange={(e) => setMaterial(e.target.value)}
+              placeholder="Apenas o material real confirmado"
               className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#50382D] mb-1">Descrição</label>
+            <label className="block text-xs font-medium text-[#50382D] mb-1">
+              Descrição (opcional em rascunho)
+            </label>
             <textarea
               rows={3}
-              required
               maxLength={600}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Detalhes da peça, brilho, conforto e ocasiões recomendadas."
+              placeholder="Detalhes reais da peça observados ou confirmados pela proprietária."
               className="w-full px-3.5 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm"
             />
           </div>
@@ -488,23 +637,28 @@ export function AdminProductsTab({
           {/* Fotografia principal + Galeria */}
           <div className="space-y-2.5 border-t border-[#EBD5C1]/60 pt-3">
             <label className="block text-xs font-medium text-[#50382D]">
-              Fotografia principal
+              Fotografia principal *
             </label>
             <div className="flex items-center gap-3">
-              <div className="w-16 h-12 rounded-lg overflow-hidden bg-[#FAF5EF] border border-[#EBD5C1] shrink-0">
-                <SafeImage src={imageUrl} alt="Pré-visualização" className="w-full h-full object-cover" />
+              <div className="w-16 h-12 rounded-lg overflow-hidden bg-[#FAF5EF] border border-[#EBD5C1] shrink-0 flex items-center justify-center">
+                {imageUrl ? (
+                  <SafeImage src={imageUrl} alt="Pré-visualização" className="w-full h-full object-cover" />
+                ) : (
+                  <span className="text-[10px] text-[#50382D]/60 text-center px-1">Sem foto</span>
+                )}
               </div>
               <select
                 value={imageUrl}
                 onChange={(e) => setImageUrl(e.target.value)}
                 className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
               >
+                <option value="">Selecionar fotografia real ou editorial...</option>
                 {PRESET_STUDIO_IMAGES.map((preset) => (
                   <option key={preset.url} value={preset.url}>
                     {preset.label}
                   </option>
                 ))}
-                {!PRESET_STUDIO_IMAGES.some((p) => p.url === imageUrl) && (
+                {imageUrl && !PRESET_STUDIO_IMAGES.some((p) => p.url === imageUrl) && (
                   <option value={imageUrl}>
                     Fotografia carregada ({imageUrl.slice(0, 26)}...)
                   </option>
@@ -634,6 +788,11 @@ export function AdminProductsTab({
             </label>
           </div>
 
+          <p className="text-[11px] text-[#50382D] bg-[#FAF5EF] border border-[#EBD5C1] rounded-lg px-3 py-2">
+            Por defeito a peça é guardada <strong>oculta</strong> até confirmar nome, preço real em
+            Kz e stock pela proprietária.
+          </p>
+
           <button
             type="submit"
             disabled={savingProduct}
@@ -644,8 +803,12 @@ export function AdminProductsTab({
               {savingProduct
                 ? 'A gravar...'
                 : editingId
-                  ? 'Guardar Alterações'
-                  : 'Publicar Peça na Boutique'}
+                  ? active
+                    ? 'Guardar Alterações (Ativa)'
+                    : 'Guardar Alterações (Oculta)'
+                  : active
+                    ? 'Publicar Peça na Boutique'
+                    : 'Guardar como Oculta (Rascunho)'}
             </span>
           </button>
         </form>
@@ -764,8 +927,9 @@ export function AdminProductsTab({
                         </h4>
 
                         <p className="text-sm font-semibold text-[#11100F] tabular-nums">
-                          {formatKz(product.priceAoa)}
-                          {product.compareAtPriceAoa &&
+                          {formatProductPriceLabel(product)}
+                          {!isPricePending(product) &&
+                            product.compareAtPriceAoa &&
                             product.compareAtPriceAoa > product.priceAoa && (
                               <span className="ml-2 text-xs text-[#50382D]/60 line-through">
                                 {formatKz(product.compareAtPriceAoa)}
@@ -856,6 +1020,15 @@ export function AdminProductsTab({
           </div>
         </div>
       )}
+      <AdminSeedConfirmModal
+        open={seedModalOpen}
+        loading={seeding}
+        existingCategoryIds={existingCategoryIds}
+        existingProductIds={existingProductIds}
+        existingProductSkus={existingProductSkus}
+        onCancel={() => setSeedModalOpen(false)}
+        onConfirm={() => void handleSeedCatalog()}
+      />
     </div>
   );
 }

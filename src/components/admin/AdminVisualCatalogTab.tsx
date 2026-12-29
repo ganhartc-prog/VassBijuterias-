@@ -129,9 +129,9 @@ export function AdminVisualCatalogTab({
   const [officialDescription, setOfficialDescription] = useState('');
   const [officialSpecialCollection, setOfficialSpecialCollection] = useState('');
   const [officialIsOwnerSuggestion, setOfficialIsOwnerSuggestion] = useState(false);
-  const [officialFeatured, setOfficialFeatured] = useState(true);
-  const [officialIsNew, setOfficialIsNew] = useState(true);
-  const [officialActive, setOfficialActive] = useState(true);
+  const [officialFeatured, setOfficialFeatured] = useState(false);
+  const [officialIsNew, setOfficialIsNew] = useState(false);
+  const [officialActive, setOfficialActive] = useState(false);
   const [savingConfirmedProduct, setSavingConfirmedProduct] = useState(false);
 
   const loadAssets = useCallback(async () => {
@@ -465,19 +465,23 @@ export function AdminVisualCatalogTab({
   };
 
   const openOwnerConfirmationModal = (model: RealEarringModel) => {
-    const existing = products.find((p) => p.id === model.suggestedProductId);
+    const existing = products.find(
+      (p) =>
+        p.id === model.suggestedProductId ||
+        (p.sku ?? '').trim().toUpperCase() === `VA-${model.modelCode}`.toUpperCase(),
+    );
     setConfirmingModel(model);
-    setOfficialName(existing ? existing.name : '');
-    setOfficialPriceAoa(existing ? String(existing.priceAoa) : '');
-    setOfficialStock(existing ? String(existing.stock) : '');
+    setOfficialName(existing ? existing.name : model.provisionalVisualTitle);
+    setOfficialPriceAoa(existing && existing.priceAoa > 0 ? String(existing.priceAoa) : '');
+    setOfficialStock(existing && (existing.stock > 0 || existing.ownerConfirmed) ? String(existing.stock) : '');
     setOfficialMaterial(existing ? existing.material : '');
     setOfficialCategoryId(existing ? existing.categoryId : model.categoryId);
     setOfficialDescription(existing ? existing.description : model.visualSummary);
     setOfficialSpecialCollection(existing?.specialCollection ?? '');
     setOfficialIsOwnerSuggestion(Boolean(existing?.isOwnerSuggestion));
-    setOfficialFeatured(existing ? existing.featured : true);
-    setOfficialIsNew(existing ? Boolean(existing.isNew) : true);
-    setOfficialActive(existing ? existing.active : true);
+    setOfficialFeatured(existing ? existing.featured : false);
+    setOfficialIsNew(existing ? Boolean(existing.isNew) : false);
+    setOfficialActive(existing ? existing.active : false);
   };
 
   const handleConfirmAndPublishModel = async (e: React.FormEvent) => {

@@ -7,11 +7,18 @@ import {
 } from '../services/boutiqueService';
 import type { Category, Product, StoreSettings } from '../types';
 
+function sortCategoriesByOrder(items: Category[]): Category[] {
+  return [...items].sort((a, b) => a.displayOrder - b.displayOrder);
+}
+
 export function useBoutiqueCatalog() {
-  const [categories, setCategories] = useState<Category[]>(INITIAL_CATEGORIES);
+  const [categories, setCategories] = useState<Category[]>(() =>
+    sortCategoriesByOrder(INITIAL_CATEGORIES),
+  );
   const [products, setProducts] = useState<Product[]>([]);
   const [storeSettings, setStoreSettings] = useState<StoreSettings | null>(null);
   const [isUsingLiveFirestore, setIsUsingLiveFirestore] = useState(false);
+  const [hasFirestoreCategories, setHasFirestoreCategories] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,14 +32,20 @@ export function useBoutiqueCatalog() {
         fetchStoreSettings().catch(() => null),
       ]);
 
-      setCategories(liveCategories.length > 0 ? liveCategories : INITIAL_CATEGORIES);
+      setHasFirestoreCategories(liveCategories.length > 0);
+      setCategories(
+        liveCategories.length > 0
+          ? sortCategoriesByOrder(liveCategories)
+          : sortCategoriesByOrder(INITIAL_CATEGORIES),
+      );
       setProducts(liveProducts);
       setStoreSettings(liveSettings);
       setIsUsingLiveFirestore(liveProducts.length > 0);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao carregar catálogo.';
       setError(msg);
-      setCategories(INITIAL_CATEGORIES);
+      setHasFirestoreCategories(false);
+      setCategories(sortCategoriesByOrder(INITIAL_CATEGORIES));
       setProducts([]);
       setIsUsingLiveFirestore(false);
     } finally {
@@ -49,6 +62,7 @@ export function useBoutiqueCatalog() {
     products,
     storeSettings,
     isUsingLiveFirestore,
+    hasFirestoreCategories,
     loading,
     error,
     reload,

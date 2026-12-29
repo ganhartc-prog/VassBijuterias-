@@ -177,30 +177,42 @@ async function runTests(): Promise<void> {
     '/admin/marketing-studio',
   );
 
-  // 7-8. Configuração centralizada e verificação de autorização (apenas rotaao.inc@gmail.com)
-  assert.deepEqual(getAuthorizedAdminEmails(), ['rotaao.inc@gmail.com']);
+  // 7-8. Configuração centralizada e verificação de autorização (allowlist de 3 administradores)
+  assert.deepEqual(
+    [...getAuthorizedAdminEmails()].sort(),
+    [
+      'ameliaernesto55@gmail.com',
+      'domingosfelisminoernesto@gmail.com',
+      'rotaao.inc@gmail.com',
+    ],
+  );
   assert.equal(isAuthorizedAdminEmail('rotaao.inc@gmail.com'), true);
   assert.equal(isAuthorizedAdminEmail('  ROTAAO.INC@GMAIL.COM  '), true);
-  assert.equal(isAuthorizedAdminEmail('ameliaernesto55@gmail.com'), false);
+  assert.equal(isAuthorizedAdminEmail('ameliaernesto55@gmail.com'), true);
+  assert.equal(isAuthorizedAdminEmail('domingosfelisminoernesto@gmail.com'), true);
   assert.equal(isAuthorizedAdminEmail('fed.tech1002@gmail.com'), false);
   assert.equal(isAuthorizedAdminEmail('cliente@exemplo.com'), false);
   assert.equal(isAuthorizedAdminEmail(''), false);
   assert.equal(isAuthorizedAdminEmail(null), false);
 
-  const ownerPlaceholder = AUTHORIZED_ADMINS.find(
-    (entry) => entry.email === 'ameliaernesto55@gmail.com',
-  );
-  assert.ok(ownerPlaceholder, 'Estrutura deve prever a futura ativação da proprietária');
-  assert.equal(ownerPlaceholder.active, false);
+  for (const activeEmail of [
+    'ameliaernesto55@gmail.com',
+    'rotaao.inc@gmail.com',
+    'domingosfelisminoernesto@gmail.com',
+  ]) {
+    const entry = AUTHORIZED_ADMINS.find((e) => e.email === activeEmail);
+    assert.ok(entry, `${activeEmail} deve existir em AUTHORIZED_ADMINS`);
+    assert.equal(entry.active, true, `${activeEmail} deve estar ativo`);
 
-  const verifiedTestAdmin = await checkIsAdminUser({
-    uid: 'uid-test-admin',
-    email: 'rotaao.inc@gmail.com',
-    emailVerified: true,
-    idToken: 'token-check',
-  });
-  assert.equal(verifiedTestAdmin.authorized, true);
-  assert.equal(verifiedTestAdmin.code, 'authorized');
+    const verifiedRes = await checkIsAdminUser({
+      uid: `uid-${activeEmail}`,
+      email: activeEmail,
+      emailVerified: true,
+      idToken: 'token-check',
+    });
+    assert.equal(verifiedRes.authorized, true);
+    assert.equal(verifiedRes.code, 'authorized');
+  }
 
   const unverifiedTestAdmin = await checkIsAdminUser({
     uid: 'uid-test-admin',
@@ -212,7 +224,6 @@ async function runTests(): Promise<void> {
   assert.equal(unverifiedTestAdmin.code, 'email_unverified');
 
   for (const unauthorizedEmail of [
-    'ameliaernesto55@gmail.com',
     'fed.tech1002@gmail.com',
     'cliente@exemplo.com',
   ]) {

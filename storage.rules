@@ -7,7 +7,13 @@ service firebase.storage {
     }
 
     function isAuthorizedAdminEmail() {
-      return request.auth != null && request.auth.token.email == 'rotaao.inc@gmail.com';
+      return request.auth != null &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'rotaao.inc@gmail.com',
+          'ameliaernesto55@gmail.com',
+          'domingosfelisminoernesto@gmail.com'
+        ];
     }
 
     function isVerifiedAdmin() {

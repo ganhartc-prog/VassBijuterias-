@@ -30,7 +30,13 @@ import type {
   Product,
   StoreSettings,
 } from '../types';
-import { buildWhatsAppContactUrl } from '../utils/formatters';
+import {
+  PRICE_PENDING_LABEL,
+  buildWhatsAppContactUrl,
+  buildWhatsAppProductInquiryUrl,
+  isPricePending,
+  isRealPromotion,
+} from '../utils/formatters';
 
 interface BoutiquePageProps {
   mode: 'home' | 'catalog';
@@ -67,12 +73,7 @@ function toTimestampMs(value: unknown): number {
 }
 
 function isProductOnPromotion(product: Product): boolean {
-  return (
-    Boolean(product.isPromotion) ||
-    product.categoryId === 'promocoes' ||
-    (typeof product.compareAtPriceAoa === 'number' &&
-      product.compareAtPriceAoa > product.priceAoa)
-  );
+  return isRealPromotion(product);
 }
 
 export function BoutiquePage({
@@ -179,21 +180,22 @@ export function BoutiquePage({
         }
       }
 
-      if (onlyAvailable && product.stock <= 0) return false;
+      if (onlyAvailable && (isPricePending(product) || product.stock <= 0)) return false;
       if (onlyPromotions && !isProductOnPromotion(product)) return false;
 
-      if (priceRange === 'ate_5000' && product.priceAoa > 5000) return false;
+      if (priceRange === 'ate_5000' && (isPricePending(product) || product.priceAoa > 5000)) return false;
       if (
         priceRange === '5000_10000' &&
-        (product.priceAoa < 5000 || product.priceAoa > 10000)
+        (isPricePending(product) || product.priceAoa < 5000 || product.priceAoa > 10000)
       ) {
         return false;
       }
-      if (priceRange === 'acima_10000' && product.priceAoa <= 10000) return false;
+      if (priceRange === 'acima_10000' && (isPricePending(product) || product.priceAoa <= 10000)) return false;
 
       if (q) {
         const matches =
           product.name.toLowerCase().includes(q) ||
+          (product.sku ?? '').toLowerCase().includes(q) ||
           product.categoryName.toLowerCase().includes(q) ||
           product.description.toLowerCase().includes(q) ||
           product.material.toLowerCase().includes(q);
@@ -386,8 +388,12 @@ export function BoutiquePage({
             viewport={{ once: true, amount: 0.12 }}
             className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 sm:gap-4"
           >
-            {categories
-              .filter((cat) => cat.active)
+            {[...categories]
+              .filter(
+                (cat) =>
+                  cat.active && (cat.id !== 'promocoes' || promoProducts.length > 0),
+              )
+              .sort((a, b) => a.displayOrder - b.displayOrder)
               .map((cat) => (
                 <motion.button
                   variants={staggerItem}
@@ -460,7 +466,13 @@ export function BoutiquePage({
                 );
               }
               const hoverSecondary = model.alternateStudioImageUrl || model.macroDetailImageUrl;
-              const inquiryText = `Olá VASS-ACESSÓRIOS! Gostaria de saber o preço em Kz e disponibilidade da peça real: ${model.provisionalVisualTitle} (${model.modelCode}).`;
+              const inquiryUrl = buildWhatsAppProductInquiryUrl({
+                name: model.provisionalVisualTitle,
+                sku: `VA-${model.modelCode}`,
+                priceLabel: PRICE_PENDING_LABEL,
+                quantity: 1,
+                whatsappPhone: storeSettings?.whatsapp,
+              });
               return (
                 <motion.article
                   variants={staggerItem}
@@ -485,7 +497,7 @@ export function BoutiquePage({
 
                     <div className="p-5 space-y-2">
                       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#50382D]">
-                        <span className="uppercase tracking-[0.14em] font-semibold text-[#C49343]">
+                        <span className="uppercase tracking-[0.14em] font-semibold text-[#7A5114]">
                           {model.categoryName}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -505,16 +517,16 @@ export function BoutiquePage({
                   </div>
 
                   <div className="px-5 pb-5 pt-3 border-t border-[#EBD5C1]/60 flex items-center justify-between gap-3">
-                    <p className="text-xs font-medium text-[#50382D]">
-                      Preço Kz sob confirmação
+                    <p className="text-xs font-semibold text-[#50382D]">
+                      {PRICE_PENDING_LABEL}
                     </p>
                     <a
-                      href={buildWhatsAppContactUrl(inquiryText, storeSettings?.whatsapp)}
+                      href={inquiryUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#11100F] text-[#FAF5EF] text-xs font-semibold hover:bg-[#50382D] transition-colors whitespace-nowrap shrink-0"
                     >
-                      <MessageCircle className="w-3.5 h-3.5" />
+                      <MessageCircle className="w-3.5 h-3.5 text-[#E5BD70]" />
                       <span>Consultar</span>
                     </a>
                   </div>
@@ -792,28 +804,31 @@ export function BoutiquePage({
               />
             </div>
             <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-center space-y-4">
-              <p className="text-xs uppercase tracking-[0.2em] text-[#C49343] font-semibold">
-                Seleção de Temporada
+              <p className="text-xs uppercase tracking-[0.2em] text-[#7A5114] font-semibold">
+                {promoProducts.length > 0 ? 'Seleção de Temporada' : 'Curadoria VASS-ACESSÓRIOS'}
               </p>
               <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#11100F]">
-                Descubra Peças e Promoções Reais
+                {promoProducts.length > 0
+                  ? 'Descubra Peças e Promoções Reais'
+                  : 'Peças Reais em Caála, Huambo'}
               </h2>
               <p className="text-sm text-[#50382D] leading-relaxed">
-                Cada peça publicada na loja apresenta stock atualizado e preço transparente em Kz.
-                Combine brincos, colares e a pulseira assinatura de cinco esferas.
+                {promoProducts.length > 0
+                  ? 'Cada peça publicada na loja apresenta disponibilidade real e preço transparente em Kz.'
+                  : 'Consulte diretamente a nossa seleção fotografada na boutique. Preços e disponibilidade são confirmados com total transparência em Kz.'}
               </p>
               <div className="pt-1 flex flex-wrap gap-3">
                 <motion.button
                   whileTap={{ scale: 0.97 }}
                   type="button"
                   onClick={() => {
-                    onChangeCollectionTab('promocoes');
+                    onChangeCollectionTab(promoProducts.length > 0 ? 'promocoes' : 'todos');
                     onSelectCategoryId('all');
                     onNavigate('produtos');
                   }}
-                  className="px-5 py-2.5 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors"
+                  className="px-5 py-2.5 rounded-lg bg-[#11100F] text-[#FAF5EF] text-xs font-semibold hover:bg-[#50382D] transition-colors"
                 >
-                  Ver Promoções
+                  {promoProducts.length > 0 ? 'Ver Promoções' : 'Explorar Catálogo'}
                 </motion.button>
                 <motion.button
                   whileTap={{ scale: 0.97 }}
@@ -883,7 +898,7 @@ export function BoutiquePage({
                 { id: 'sugestoes_proprietaria', label: 'Sugestões da proprietária' },
                 { id: 'colecoes_especiais', label: 'Coleções especiais' },
                 ...(hasSalesHistory ? [{ id: 'mais_vendidos', label: 'Mais vendidos' }] : []),
-                { id: 'promocoes', label: 'Promoções' },
+                ...(promoProducts.length > 0 ? [{ id: 'promocoes', label: 'Promoções' }] : []),
               ] as Array<{ id: CatalogCollectionTab; label: string }>
             ).map((tabItem) => {
               const active = collectionTab === tabItem.id;
@@ -941,8 +956,12 @@ export function BoutiquePage({
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-sm text-[#11100F]"
                 >
                   <option value="all">Todas as categorias</option>
-                  {categories
-                    .filter((cat) => cat.active)
+                  {[...categories]
+                    .filter(
+                      (cat) =>
+                        cat.active && (cat.id !== 'promocoes' || promoProducts.length > 0),
+                    )
+                    .sort((a, b) => a.displayOrder - b.displayOrder)
                     .map((cat) => (
                       <option key={cat.id} value={cat.id}>
                         {cat.name}

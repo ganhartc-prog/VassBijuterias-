@@ -1,5 +1,6 @@
 import type { Category, HeroSlideConfig, Product } from '../types';
 import { getAuthorizedAdminEmails } from './admins';
+import { buildRealCatalogSeedProducts } from './realProductCatalog';
 
 export const BRAND_INFO = {
   name: 'VASS-ACESSÓRIOS',
@@ -576,106 +577,8 @@ export const INITIAL_CATEGORIES: Category[] = [
 ];
 
 /**
- * Modelo opcional apenas para inicialização explícita da administração no Firestore.
- * Nunca exibido automaticamente na loja pública quando o Firestore estiver vazio.
+ * Fonte única de verdade para a inicialização explícita da administração no Firestore.
+ * Derivada diretamente dos modelos reais fotografados (MOD-01 a MOD-07), sem preços nem
+ * stock inventados, e guardada como oculta até confirmação da proprietária.
  */
-export const ADMIN_TEMPLATE_PRODUCTS: Product[] = [
-  {
-    id: 'brincos-geometricos-safira',
-    name: 'Brincos Geométricos Safira & Ouro',
-    categoryId: 'brincos',
-    categoryName: 'Brincos',
-    description: 'Filigrana dourada com esmalte azul-safira profundo e leveza para todo o dia.',
-    priceAoa: 8000,
-    stock: 12,
-    imageUrl: VISUAL_ASSETS.earringsPedestal,
-    galleryUrls: [VISUAL_ASSETS.earringsPedestal, VISUAL_ASSETS.packagingChampagne],
-    featured: true,
-    isNew: true,
-    isPromotion: false,
-    active: true,
-    material: 'Liga banhada a ouro 18k · Esmalte artesanal',
-  },
-  {
-    id: 'pulseira-cinco-esferas-va',
-    name: 'Pulseira Assinatura Cinco Esferas',
-    categoryId: 'pulseiras',
-    categoryName: 'Pulseiras',
-    description: 'A peça símbolo da VASS-ACESSÓRIOS: aro aberto ergonómico com cinco esferas polidas.',
-    priceAoa: 9500,
-    stock: 9,
-    imageUrl: VISUAL_ASSETS.braceletsRings,
-    galleryUrls: [VISUAL_ASSETS.braceletsRings, VISUAL_ASSETS.packagingChampagne],
-    featured: true,
-    isNew: true,
-    isPromotion: false,
-    active: true,
-    material: 'Aço inoxidável com banho dourado resistente',
-  },
-  {
-    id: 'argolas-douradas-planalto',
-    name: 'Argolas Tubulares Planalto',
-    categoryId: 'argolas',
-    categoryName: 'Argolas',
-    description: 'Argolas médias ocas de brilho espelhado, fecho click seguro e confortável.',
-    priceAoa: 5000,
-    compareAtPriceAoa: 6500,
-    stock: 18,
-    imageUrl: VISUAL_ASSETS.catArgolas,
-    galleryUrls: [VISUAL_ASSETS.catArgolas, VISUAL_ASSETS.braceletsRings],
-    featured: true,
-    isNew: false,
-    isPromotion: true,
-    active: true,
-    material: 'Latão nobre hipoalergénico banhado',
-  },
-  {
-    id: 'colar-solitario-luz-caala',
-    name: 'Colar Solitário Luz da Caála',
-    categoryId: 'colares',
-    categoryName: 'Colares',
-    description: 'Corrente fina veneziana com zircónia lapidada de brilho discreto e elegante.',
-    priceAoa: 6500,
-    stock: 15,
-    imageUrl: VISUAL_ASSETS.catColares,
-    galleryUrls: [VISUAL_ASSETS.catColares, VISUAL_ASSETS.packagingChampagne],
-    featured: true,
-    isNew: true,
-    isPromotion: false,
-    active: true,
-    material: 'Banho dourado · Zircónia cúbica AAA',
-  },
-  {
-    id: 'anel-solitario-aurora',
-    name: 'Anel Solitário Aurora Dourada',
-    categoryId: 'aneis',
-    categoryName: 'Anéis',
-    description: 'Anel delicado com zircónia central lapidada e aro dourado polido.',
-    priceAoa: 5500,
-    stock: 10,
-    imageUrl: VISUAL_ASSETS.catAneis,
-    galleryUrls: [VISUAL_ASSETS.catAneis],
-    featured: false,
-    isNew: true,
-    isPromotion: false,
-    active: true,
-    material: 'Banho dourado · Cravação clássica',
-  },
-  {
-    id: 'conjunto-presente-champagne',
-    name: 'Conjunto Boutique Embalagem Especial',
-    categoryId: 'conjuntos',
-    categoryName: 'Conjuntos',
-    description: 'Conjunto coordenado de colar, brincos e pulseira em caixa champagne com fita acetinada.',
-    priceAoa: 14500,
-    compareAtPriceAoa: 17000,
-    stock: 6,
-    imageUrl: VISUAL_ASSETS.catConjuntos,
-    galleryUrls: [VISUAL_ASSETS.catConjuntos, VISUAL_ASSETS.packagingChampagne],
-    featured: true,
-    isNew: false,
-    isPromotion: true,
-    active: true,
-    material: 'Conjunto completo + Estojo VASS-ACESSÓRIOS',
-  },
-];
+export const ADMIN_TEMPLATE_PRODUCTS: Product[] = buildRealCatalogSeedProducts();

@@ -397,6 +397,20 @@ async function runSecurityAuditTests(): Promise<void> {
       resolveAllowedCorsOrigin('https://evil-attacker.com', undefined, `${sampleStoreOrigin}/api/health`),
       null,
     );
+    const prodStoreOrigin = 'https://vassbijuterias.vsb-ao.workers.dev';
+    const prodSiblingAdminOrigin = 'https://vass-acessorios-admin.vsb-ao.workers.dev';
+    assert.equal(
+      resolveAllowedCorsOrigin(prodStoreOrigin, undefined, `${prodStoreOrigin}/api/health`),
+      prodStoreOrigin,
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin(prodSiblingAdminOrigin, undefined, `${prodStoreOrigin}/api/admin/session`),
+      prodSiblingAdminOrigin,
+    );
+    assert.equal(
+      resolveAllowedCorsOrigin('https://vassbijuterias.outra-conta.workers.dev', undefined, `${prodStoreOrigin}/api/admin/session`),
+      null,
+    );
 
     const mockAssetsBinding = {
       async fetch(req: Request | string): Promise<Response> {
@@ -474,7 +488,7 @@ async function runSecurityAuditTests(): Promise<void> {
 
     // Verificar ausência de Cloudflare Pages (pages.dev / pages_build_output_dir) em ficheiros de runtime e Wrangler
     const wranglerToml = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.toml'), 'utf-8');
-    assert.match(wranglerToml, /^name\s*=\s*"vass-acessorios"/m);
+    assert.match(wranglerToml, /^name\s*=\s*"vassbijuterias"/m);
     assert.match(wranglerToml, /^main\s*=\s*"src\/worker\.ts"/m);
     assert.match(wranglerToml, /^compatibility_date\s*=\s*"2026-12-16"/m);
     assert.match(wranglerToml, /^workers_dev\s*=\s*true/m);

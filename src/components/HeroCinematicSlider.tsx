@@ -418,17 +418,17 @@ export function HeroCinematicSlider({
                 aria-hidden="true"
                 className={
                   activeSlide.scrimTone === 'champagne_editorial'
-                    ? 'absolute inset-0 bg-gradient-to-r from-[#FAF5EF] from-15% via-[#FAF5EF]/90 via-42% to-transparent to-78%'
-                    : 'absolute inset-0 bg-gradient-to-r from-[#FAF5EF] from-12% via-[#FAF5EF]/92 via-40% to-transparent to-75%'
+                    ? 'absolute inset-0 bg-gradient-to-r from-[#FAF5EF] from-24% via-[#FAF5EF]/95 via-48% to-transparent to-82%'
+                    : 'absolute inset-0 bg-gradient-to-r from-[#FAF5EF] from-22% via-[#FAF5EF]/96 via-46% to-transparent to-80%'
                 }
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-0 bg-[radial-gradient(circle_at_76%_24%,rgba(229,189,112,0.16),transparent_52%)]"
+                className="absolute inset-0 bg-[radial-gradient(circle_at_76%_24%,rgba(229,189,112,0.14),transparent_52%)]"
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#FAF5EF]/70 via-[#FAF5EF]/20 to-transparent"
+                className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#FAF5EF]/82 via-[#FAF5EF]/30 to-transparent"
               />
             </motion.div>
           </AnimatePresence>
@@ -485,7 +485,7 @@ export function HeroCinematicSlider({
                         delay: prefersReducedMotion ? 0 : 0.34,
                         ease: LUXURY_EASE,
                       }}
-                      className="font-editorial italic text-2xl lg:text-[1.95rem] text-[#9A6B22] leading-snug"
+                      className="font-editorial italic text-2xl lg:text-[1.95rem] text-[#7A5114] leading-snug"
                     >
                       {activeSlide.subtitle}
                     </motion.p>
@@ -499,7 +499,7 @@ export function HeroCinematicSlider({
                       delay: prefersReducedMotion ? 0 : 0.42,
                       ease: LUXURY_EASE,
                     }}
-                    className="text-sm lg:text-base text-[#50382D] leading-relaxed max-w-md"
+                    className="text-sm lg:text-base text-[#3F2A20] leading-relaxed max-w-md font-medium"
                   >
                     {activeSlide.description}
                   </motion.p>
@@ -519,10 +519,10 @@ export function HeroCinematicSlider({
                       whileTap={prefersReducedMotion ? undefined : { scale: 0.98 }}
                       type="button"
                       onClick={() => handlePrimaryAction(activeSlide)}
-                      className="group/cta inline-flex items-center gap-2.5 min-h-[44px] px-6 py-3 rounded-lg bg-[#C49343] text-white text-sm font-semibold hover:bg-[#11100F] transition-colors whitespace-nowrap shrink-0 shadow-xs"
+                      className="group/cta inline-flex items-center gap-2.5 min-h-[44px] px-6 py-3 rounded-lg bg-[#11100F] text-[#FAF5EF] text-sm font-semibold hover:bg-[#50382D] transition-colors whitespace-nowrap shrink-0 shadow-xs"
                     >
                       <span>{activeSlide.ctaLabel}</span>
-                      <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover/cta:translate-x-1" />
+                      <ArrowRight className="w-4 h-4 text-[#E5BD70] transition-transform duration-200 group-hover/cta:translate-x-1" />
                     </motion.button>
 
                     {activeSlide.secondaryCtaLabel && (
@@ -642,11 +642,11 @@ export function HeroCinematicSlider({
               {/* Scrim vertical equilibrado: preserva rosto/jóias no topo e garante contraste na base */}
               <div
                 aria-hidden="true"
-                className="absolute inset-0 bg-gradient-to-t from-[#FAF5EF] from-32% via-[#FAF5EF]/90 via-48% to-transparent to-76%"
+                className="absolute inset-0 bg-gradient-to-t from-[#FAF5EF] from-38% via-[#FAF5EF]/95 via-54% to-transparent to-82%"
               />
               <div
                 aria-hidden="true"
-                className="absolute inset-0 bg-[radial-gradient(circle_at_50%_22%,rgba(229,189,112,0.12),transparent_55%)]"
+                className="absolute inset-0 bg-[radial-gradient(circle_at_50%_22%,rgba(229,189,112,0.10),transparent_55%)]"
               />
             </motion.div>
           </AnimatePresence>
@@ -697,7 +697,7 @@ export function HeroCinematicSlider({
                       delay: prefersReducedMotion ? 0 : 0.26,
                       ease: LUXURY_EASE,
                     }}
-                    className="font-editorial italic text-xl text-[#9A6B22]"
+                    className="font-editorial italic text-xl text-[#7A5114]"
                   >
                     {activeSlide.subtitle}
                   </motion.p>
@@ -711,7 +711,7 @@ export function HeroCinematicSlider({
                     delay: prefersReducedMotion ? 0 : 0.34,
                     ease: LUXURY_EASE,
                   }}
-                  className="text-sm text-[#50382D] leading-relaxed max-w-sm"
+                  className="text-sm text-[#3F2A20] font-medium leading-relaxed max-w-sm"
                 >
                   {activeSlide.description}
                 </motion.p>
@@ -729,10 +729,10 @@ export function HeroCinematicSlider({
                   <button
                     type="button"
                     onClick={() => handlePrimaryAction(activeSlide)}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#C49343] text-white text-sm font-semibold active:scale-[0.98] transition-transform whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#11100F] text-[#FAF5EF] text-sm font-semibold active:scale-[0.98] transition-transform whitespace-nowrap shrink-0"
                   >
                     <span>{activeSlide.ctaLabel}</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 text-[#E5BD70]" />
                   </button>
 
                   {activeSlide.secondaryCtaLabel && (

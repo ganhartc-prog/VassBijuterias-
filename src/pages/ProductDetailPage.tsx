@@ -24,7 +24,13 @@ import { BRAND_INFO } from '../config/brand';
 import { useCart } from '../contexts/CartContext';
 import { useFavorites } from '../contexts/FavoritesContext';
 import type { Product, StoreSettings } from '../types';
-import { buildWhatsAppContactUrl, formatKz } from '../utils/formatters';
+import {
+  PRICE_PENDING_LABEL,
+  buildWhatsAppContactUrl,
+  formatKz,
+  isPricePending,
+  isRealPromotion,
+} from '../utils/formatters';
 
 interface ProductDetailPageProps {
   product: Product | null;
@@ -98,15 +104,21 @@ export function ProductDetailPage({
     );
   }
 
-  const maxOrderQty = Math.min(20, Math.max(0, product.stock));
-  const outOfStock = product.stock <= 0;
+  const pricePending = isPricePending(product);
+  const maxOrderQty = pricePending ? 20 : Math.min(20, Math.max(0, product.stock));
+  const outOfStock = !pricePending && product.stock <= 0;
   const favorited = isFavorite(product.id);
   const hasPromoPrice =
+    !pricePending &&
     typeof product.compareAtPriceAoa === 'number' &&
     product.compareAtPriceAoa > product.priceAoa;
+  const isPromo = isRealPromotion(product);
   const activeImage = gallery[selectedImageIdx] ?? product.imageUrl;
 
-  const whatsappMessage = `Olá VASS-ACESSÓRIOS! Gostaria de encomendar:\n• ${quantity}x ${product.name}\n• Preço unitário: ${formatKz(product.priceAoa)}\n• Total estimado: ${formatKz(product.priceAoa * quantity)}`;
+  const refLine = product.sku ? `\n• Referência: ${product.sku}` : '';
+  const whatsappMessage = pricePending
+    ? `Olá VASS-ACESSÓRIOS! Gostaria de confirmar o preço e disponibilidade da peça:\n• Peça: ${product.name}${refLine}\n• Estado: ${PRICE_PENDING_LABEL}\n• Quantidade pretendida: ${quantity}`
+    : `Olá VASS-ACESSÓRIOS! Gostaria de encomendar:\n• Peça: ${product.name}${refLine}\n• Quantidade: ${quantity}\n• Preço unitário: ${formatKz(product.priceAoa)}\n• Total estimado: ${formatKz(product.priceAoa * quantity)}`;
 
   const handleImageMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!zoomed) return;
@@ -270,11 +282,19 @@ export function ProductDetailPage({
                   outOfStock ? 'text-[#991B1B]' : 'text-[#50382D]'
                 }`}
               >
-                {outOfStock
-                  ? 'Indisponível de momento'
-                  : `Disponível (${product.stock} em stock)`}
+                {pricePending
+                  ? 'Disponibilidade sob consulta'
+                  : outOfStock
+                    ? 'Indisponível de momento'
+                    : `Disponível (${product.stock} em stock)`}
               </span>
-              {(product.isPromotion || hasPromoPrice) && (
+              {product.sku && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#11100F]">{product.sku}</span>
+                </>
+              )}
+              {isPromo && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="font-semibold text-[#991B1B]">Em Promoção</span>
@@ -293,30 +313,42 @@ export function ProductDetailPage({
             </h1>
 
             <div className="flex flex-wrap items-baseline gap-3">
-              <p className="font-display text-3xl font-semibold text-[#11100F] tabular-nums">
-                {formatKz(product.priceAoa)}
-              </p>
-              {hasPromoPrice && product.compareAtPriceAoa && (
+              {pricePending ? (
+                <p className="font-display text-2xl font-semibold text-[#50382D]">
+                  {PRICE_PENDING_LABEL}
+                </p>
+              ) : (
                 <>
-                  <p className="text-base text-[#50382D]/70 line-through tabular-nums">
-                    {formatKz(product.compareAtPriceAoa)}
+                  <p className="font-display text-3xl font-semibold text-[#11100F] tabular-nums">
+                    {formatKz(product.priceAoa)}
                   </p>
-                  <p className="text-xs font-semibold text-[#991B1B] tabular-nums">
-                    Poupança de {formatKz(product.compareAtPriceAoa - product.priceAoa)}
-                  </p>
+                  {hasPromoPrice && product.compareAtPriceAoa && (
+                    <>
+                      <p className="text-base text-[#50382D]/70 line-through tabular-nums">
+                        {formatKz(product.compareAtPriceAoa)}
+                      </p>
+                      <p className="text-xs font-semibold text-[#991B1B] tabular-nums">
+                        Poupança de {formatKz(product.compareAtPriceAoa - product.priceAoa)}
+                      </p>
+                    </>
+                  )}
                 </>
               )}
             </div>
           </div>
 
-          <p className="text-sm sm:text-base text-[#50382D] leading-relaxed">
-            {product.description}
-          </p>
+          {product.description && (
+            <p className="text-sm sm:text-base text-[#50382D] leading-relaxed">
+              {product.description}
+            </p>
+          )}
 
           <dl className="border-t border-b border-[#EBD5C1] py-4 space-y-2.5 text-sm">
             <div className="flex items-start justify-between gap-4">
               <dt className="text-[#50382D]">Material &amp; Acabamento</dt>
-              <dd className="text-[#11100F] font-medium text-right">{product.material}</dd>
+              <dd className="text-[#11100F] font-medium text-right">
+                {product.material?.trim() || 'A confirmar pela boutique'}
+              </dd>
             </div>
             {product.specialCollection && (
               <div className="flex items-start justify-between gap-4">
@@ -377,40 +409,46 @@ export function ProductDetailPage({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <motion.button
-                whileTap={outOfStock ? undefined : { scale: 0.98 }}
-                type="button"
-                disabled={outOfStock}
-                onClick={() => {
-                  addItem(product, quantity);
-                  setJustAdded(true);
-                  openDrawer();
-                }}
-                className="w-full py-3.5 px-5 rounded-lg bg-[#11100F] text-white text-sm font-semibold hover:bg-[#50382D] transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                {justAdded ? (
-                  <>
-                    <Check className="w-4 h-4 text-[#E5BD70]" />
-                    <span>Adicionado ao Carrinho</span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingBag className="w-4 h-4 text-[#E5BD70]" />
-                    <span>{outOfStock ? 'Peça Esgotada' : 'Adicionar ao Carrinho'}</span>
-                  </>
-                )}
-              </motion.button>
+            <div className={pricePending ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
+              {!pricePending && (
+                <motion.button
+                  whileTap={outOfStock ? undefined : { scale: 0.98 }}
+                  type="button"
+                  disabled={outOfStock}
+                  onClick={() => {
+                    addItem(product, quantity);
+                    setJustAdded(true);
+                    openDrawer();
+                  }}
+                  className="w-full py-3.5 px-5 rounded-lg bg-[#11100F] text-white text-sm font-semibold hover:bg-[#50382D] transition-colors inline-flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {justAdded ? (
+                    <>
+                      <Check className="w-4 h-4 text-[#E5BD70]" />
+                      <span>Adicionado ao Carrinho</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShoppingBag className="w-4 h-4 text-[#E5BD70]" />
+                      <span>{outOfStock ? 'Peça Esgotada' : 'Adicionar ao Carrinho'}</span>
+                    </>
+                  )}
+                </motion.button>
+              )}
 
               <motion.a
                 whileTap={{ scale: 0.98 }}
                 href={buildWhatsAppContactUrl(whatsappMessage, storeSettings?.whatsapp)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-3.5 px-5 rounded-lg bg-[#C49343] text-white text-sm font-semibold hover:bg-[#50382D] transition-colors inline-flex items-center justify-center gap-2"
+                className={`w-full py-3.5 px-5 rounded-lg text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 ${
+                  pricePending
+                    ? 'bg-[#11100F] text-[#FAF5EF] hover:bg-[#50382D]'
+                    : 'bg-[#8B5A12] text-white hover:bg-[#11100F]'
+                }`}
               >
-                <MessageCircle className="w-4 h-4" />
-                <span>Comprar pelo WhatsApp</span>
+                <MessageCircle className={`w-4 h-4 ${pricePending ? 'text-[#E5BD70]' : ''}`} />
+                <span>{pricePending ? 'Consultar Preço e Stock no WhatsApp' : 'Comprar pelo WhatsApp'}</span>
               </motion.a>
             </div>
 

@@ -45,7 +45,7 @@ export function AdminAdminsTab() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {AUTHORIZED_ADMINS.map((entry) => {
             const isCurrentUser = user?.email?.toLowerCase() === entry.email.toLowerCase();
             return (
@@ -62,32 +62,32 @@ export function AdminAdminsTab() {
                     {entry.label}
                   </span>
                   {entry.active ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A]">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#16A34A] shrink-0">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Ativo em Testes
+                      Autorizado
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8B5A12]">
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8B5A12] shrink-0">
                       <Clock className="w-3.5 h-3.5" />
-                      Preparado para Produção
+                      Inativo
                     </span>
                   )}
                 </div>
 
                 <div>
-                  <p className="text-base font-semibold text-[#11100F] break-all">
+                  <p className="text-sm font-semibold text-[#11100F] break-all">
                     {entry.email}
                   </p>
                   <p className="text-xs text-[#50382D] mt-1">
                     Perfil: <strong>{entry.role}</strong>
-                    {isCurrentUser && ' · Sessão iniciada neste dispositivo'}
+                    {isCurrentUser && ' · Sessão atual'}
                   </p>
                 </div>
 
                 {!entry.active && (
                   <p className="text-[11px] text-[#50382D] bg-[#FAF5EF] p-2.5 rounded-lg border border-[#EBD5C1]">
-                    Conta bloqueada durante a fase de testes. A ativação para produção será
-                    efetuada explicitamente na configuração centralizada e nas regras do Firebase.
+                    Conta inativa. A ativação requer atualização explícita na configuração
+                    centralizada e nas regras do Firebase.
                   </p>
                 )}
               </div>

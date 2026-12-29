@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { CartItem, Product } from '../types';
+import { isPricePending } from '../utils/formatters';
 import { useToast } from './ToastContext';
 
 const CART_STORAGE_KEY = 'vass_acessorios_cart_v1';
@@ -61,6 +62,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const addItem = useCallback(
     (product: Product, quantity = 1) => {
+      if (isPricePending(product)) {
+        pushToast({
+          type: 'info',
+          title: 'Preço sob confirmação',
+          description: 'Consulte o valor e a disponibilidade desta peça diretamente pelo WhatsApp.',
+        });
+        return;
+      }
+
       if (product.stock <= 0) {
         pushToast({
           type: 'error',

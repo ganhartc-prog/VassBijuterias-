@@ -1,11 +1,16 @@
 import React, { useEffect } from 'react';
-import { Heart, ShoppingBag, Trash2, X } from 'lucide-react';
+import { Heart, MessageCircle, ShoppingBag, Trash2, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { LUXURY_EASE, drawerBackdrop, drawerSlide } from '../animations/motionPresets';
 import { useCart } from '../contexts/CartContext';
 import { useFavorites } from '../contexts/FavoritesContext';
 import type { Product } from '../types';
-import { formatKz } from '../utils/formatters';
+import {
+  PRICE_PENDING_LABEL,
+  buildWhatsAppProductInquiryUrl,
+  formatProductPriceLabel,
+  isPricePending,
+} from '../utils/formatters';
 import { SafeImage } from './SafeImage';
 
 interface FavoritesDrawerProps {
@@ -130,8 +135,8 @@ export function FavoritesDrawer({
                               <p className="text-sm font-semibold text-[#11100F] truncate hover:text-[#C49343] transition-colors">
                                 {product.name}
                               </p>
-                              <p className="text-xs text-[#C49343] font-semibold tabular-nums mt-0.5">
-                                {formatKz(product.priceAoa)}
+                              <p className="text-xs text-[#7A5114] font-semibold tabular-nums mt-0.5">
+                                {formatProductPriceLabel(product)}
                               </p>
                             </button>
                             <button
@@ -146,24 +151,43 @@ export function FavoritesDrawer({
 
                           <div className="flex items-center justify-between gap-2 mt-2">
                             <span className="text-xs text-[#50382D] tabular-nums">
-                              {product.stock > 0
-                                ? `${product.stock} em stock`
-                                : 'Indisponível'}
+                              {isPricePending(product)
+                                ? 'Sob consulta'
+                                : product.stock > 0
+                                  ? `${product.stock} em stock`
+                                  : 'Indisponível'}
                             </span>
-                            <motion.button
-                              whileTap={{ scale: 0.96 }}
-                              type="button"
-                              disabled={product.stock <= 0}
-                              onClick={() => {
-                                addItem(product, 1);
-                                closeDrawer();
-                                openCart();
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11100F] text-white text-xs font-medium hover:bg-[#50382D] transition-colors disabled:opacity-40"
-                            >
-                              <ShoppingBag className="w-3.5 h-3.5" />
-                              <span>{product.stock > 0 ? 'Adicionar' : 'Esgotado'}</span>
-                            </motion.button>
+                            {isPricePending(product) ? (
+                              <a
+                                href={buildWhatsAppProductInquiryUrl({
+                                  name: product.name,
+                                  sku: product.sku,
+                                  priceLabel: PRICE_PENDING_LABEL,
+                                  quantity: 1,
+                                })}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11100F] text-[#FAF5EF] text-xs font-medium hover:bg-[#50382D] transition-colors"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 text-[#E5BD70]" />
+                                <span>Consultar</span>
+                              </a>
+                            ) : (
+                              <motion.button
+                                whileTap={{ scale: 0.96 }}
+                                type="button"
+                                disabled={product.stock <= 0}
+                                onClick={() => {
+                                  addItem(product, 1);
+                                  closeDrawer();
+                                  openCart();
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11100F] text-white text-xs font-medium hover:bg-[#50382D] transition-colors disabled:opacity-40"
+                              >
+                                <ShoppingBag className="w-3.5 h-3.5" />
+                                <span>{product.stock > 0 ? 'Adicionar' : 'Esgotado'}</span>
+                              </motion.button>
+                            )}
                           </div>
                         </div>
                       </motion.li>

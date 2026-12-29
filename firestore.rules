@@ -31,7 +31,12 @@ service cloud.firestore {
     }
 
     function isAuthorizedAdminEmail() {
-      return request.auth.token.email == 'rotaao.inc@gmail.com';
+      return request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'rotaao.inc@gmail.com',
+          'ameliaernesto55@gmail.com',
+          'domingosfelisminoernesto@gmail.com'
+        ];
     }
 
     function isAdmin() {
@@ -94,7 +99,7 @@ service cloud.firestore {
       isValidId(data.categoryId) &&
       data.categoryId.size() <= 64 &&
       isNonEmptyString(data.categoryName, 60) &&
-      isNonEmptyString(data.description, 600) &&
+      isBoundedString(data.description, 600) &&
       (data.priceAoa is int || data.priceAoa is float) && data.priceAoa >= 0 &&
       (!('compareAtPriceAoa' in data) || ((data.compareAtPriceAoa is int || data.compareAtPriceAoa is float) && data.compareAtPriceAoa >= data.priceAoa)) &&
       data.stock is int && data.stock >= 0 &&
@@ -109,7 +114,7 @@ service cloud.firestore {
       (!('specialCollection' in data) || isBoundedString(data.specialCollection, 80)) &&
       (!('ownerConfirmed' in data) || data.ownerConfirmed is bool) &&
       data.active is bool &&
-      isNonEmptyString(data.material, 80) &&
+      isBoundedString(data.material, 80) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }

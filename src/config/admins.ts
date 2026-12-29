@@ -11,25 +11,30 @@ export interface AuthorizedAdminEntry {
 /**
  * Registo centralizado de administradores autorizados da VASS-ACESSÓRIOS.
  *
- * Durante a fase atual de desenvolvimento e testes, apenas `rotaao.inc@gmail.com`
- * encontra-se ativo. Para autorizar a proprietária em produção sem alterar a
- * lógica de autenticação, basta ativar o registo correspondente (`active: true`)
- * e sincronizar as regras de segurança do Firebase.
+ * Sincronizado com firestore.rules e storage.rules: apenas estas contas
+ * com email verificado têm acesso de escrita administrativa.
  */
 export const AUTHORIZED_ADMINS: readonly AuthorizedAdminEntry[] = [
   {
-    email: 'rotaao.inc@gmail.com',
-    role: 'test_admin',
-    label: 'Administrador de Testes',
-    active: true,
-    notes: 'Conta exclusiva autorizada durante a fase de desenvolvimento e testes.',
-  },
-  {
     email: 'ameliaernesto55@gmail.com',
     role: 'store_owner',
-    label: 'Proprietária da Boutique (Ativação Futura)',
-    active: false,
-    notes: 'Inativa durante a fase de testes. Ativar apenas após validação de produção.',
+    label: 'Proprietária da Boutique',
+    active: true,
+    notes: 'Conta principal da proprietária autorizada para gerir catálogo e encomendas.',
+  },
+  {
+    email: 'rotaao.inc@gmail.com',
+    role: 'manager',
+    label: 'Administração Técnica',
+    active: true,
+    notes: 'Conta administrativa autorizada na allowlist.',
+  },
+  {
+    email: 'domingosfelisminoernesto@gmail.com',
+    role: 'manager',
+    label: 'Gestão & Suporte',
+    active: true,
+    notes: 'Conta administrativa autorizada na allowlist.',
   },
 ] as const;
 
