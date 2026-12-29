@@ -130,6 +130,26 @@ assert.match(
   /match \/campaigns\/\{campaignId\}\s*\{[\s\S]*allow get: if isValidId\(campaignId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*allow update: if isAdmin\(\) &&[\s\S]*allow delete: if isAdmin\(\) && isValidId\(campaignId\);/,
 );
 
+// 9. Alinhamento por UID administrativo explícito + timestamps request.time/ISO com limite de tamanho
+assert.ok(rulesText.includes('function isAuthorizedAdminUid('), 'Missing helper: isAuthorizedAdminUid');
+assert.ok(
+  rulesText.includes("'jedSHVAurPfx13YxcvazDzP2GQ22'"),
+  'rotaao.inc@gmail.com UID must be explicitly allowlisted in firestore.rules',
+);
+assert.match(
+  rulesText,
+  /function isAuthorizedAdminUid\(\)\s*\{\s*return isSignedIn\(\) &&[\s\S]*request\.auth\.uid in \[[\s\S]*'jedSHVAurPfx13YxcvazDzP2GQ22'[\s\S]*\] &&[\s\S]*isAuthorizedAdminEmail\(\);/,
+);
+assert.ok(rulesText.includes('function isValidTimestampOrIso('), 'Missing helper: isValidTimestampOrIso');
+assert.ok(rulesText.includes('function isIncomingTimestampOrIso('), 'Missing helper: isIncomingTimestampOrIso');
+assert.match(rulesText, /val\.size\(\) >= 10 && val\.size\(\) <= 40/);
+
+assert.ok(storageRulesText.includes('function isAuthorizedAdminUid('), 'Missing helper in storage.rules: isAuthorizedAdminUid');
+assert.ok(
+  storageRulesText.includes("'jedSHVAurPfx13YxcvazDzP2GQ22'"),
+  'rotaao.inc@gmail.com UID must be synced in storage.rules',
+);
+
 console.log(
-  'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e allowlist dos 3 administradores).',
+  'Regras Firestore e Storage validadas com sucesso (isolamento público/admin, allowlist dos 3 administradores e UID explícito).',
 );

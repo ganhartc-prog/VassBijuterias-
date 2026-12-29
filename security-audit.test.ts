@@ -32,6 +32,7 @@ import {
   getStudioUsageDocPath,
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
+  reserveMonthlyUsageSlot,
 } from './src/backend/aiProviders/registry.ts';
 import {
   buildCombinedEditPrompt,
@@ -1419,6 +1420,86 @@ async function runSecurityAuditTests(): Promise<void> {
     );
     assert.match(marketingApiSrc, /parseApiJsonResponse/);
     assert.match(marketingApiSrc, /resposta não-JSON do servidor/);
+
+    // 9m. Payload real de reserveMonthlyUsageSlot (update studioConfig/usage-2026-12: 0 -> 1 e bloqueio 60/60) alinhado com firestore.rules
+    let capturedReserveWrite: Record<string, unknown> | null = null;
+    const reserveUpdateResult = await reserveMonthlyUsageSlot({
+      idToken: 'fake-admin-token',
+      monthlyLimit: 60,
+      performedByEmail: 'Rotaao.Inc@gmail.com',
+      now: sampleDate,
+      deps: {
+        getDoc: async (docPath, _token, tx) => {
+          assert.equal(docPath, 'studioConfig/usage-2026-12');
+          assert.equal(tx, 'tx-reserve-1');
+          return {
+            name: 'projects/gen-lang-client-0172401259/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead/documents/studioConfig/usage-2026-12',
+            fields: {
+              id: { stringValue: 'usage-2026-12' },
+              monthKey: { stringValue: '2026-12' },
+              usedCount: { integerValue: '0' },
+              updatedByEmail: { stringValue: 'rotaao.inc@gmail.com' },
+              updatedAt: { timestampValue: '2026-12-29T10:00:00.000Z' },
+            },
+            updateTime: '2026-12-29T10:00:00.000Z',
+          };
+        },
+        beginTx: async () => 'tx-reserve-1',
+        commitTx: async (writes) => {
+          assert.equal(writes.length, 1);
+          capturedReserveWrite = writes[0] as unknown as Record<string, unknown>;
+        },
+        rollbackTx: async () => {},
+      },
+    });
+    assert.deepEqual(reserveUpdateResult, { allowed: true, previousUsed: 0, newUsed: 1 });
+    assert.ok(capturedReserveWrite);
+    const reserveOp = capturedReserveWrite as {
+      update?: { name?: string; fields?: Record<string, { integerValue?: string; stringValue?: string }> };
+      updateMask?: { fieldPaths?: string[] };
+      updateTransforms?: Array<{ fieldPath?: string; setToServerValue?: string }>;
+      currentDocument?: { updateTime?: string };
+    };
+    assert.match(reserveOp.update?.name ?? '', /\/documents\/studioConfig\/usage-2026-12$/);
+    assert.deepEqual(Object.keys(reserveOp.update?.fields ?? {}).sort(), ['updatedByEmail', 'usedCount']);
+    assert.deepEqual([...(reserveOp.updateMask?.fieldPaths ?? [])].sort(), ['updatedByEmail', 'usedCount']);
+    assert.equal(reserveOp.update?.fields?.usedCount?.integerValue, '1');
+    assert.equal(reserveOp.update?.fields?.updatedByEmail?.stringValue, 'rotaao.inc@gmail.com');
+    assert.deepEqual(reserveOp.updateTransforms, [
+      { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+    ]);
+    assert.deepEqual(reserveOp.currentDocument, { updateTime: '2026-12-29T10:00:00.000Z' });
+
+    let rolledBackAtLimit = 0;
+    const reserveAtLimit = await reserveMonthlyUsageSlot({
+      idToken: 'fake-admin-token',
+      monthlyLimit: 60,
+      performedByEmail: 'rotaao.inc@gmail.com',
+      now: sampleDate,
+      deps: {
+        getDoc: async () => ({
+          name: 'projects/test/databases/(default)/documents/studioConfig/usage-2026-12',
+          fields: {
+            id: { stringValue: 'usage-2026-12' },
+            monthKey: { stringValue: '2026-12' },
+            usedCount: { integerValue: '60' },
+            updatedByEmail: { stringValue: 'rotaao.inc@gmail.com' },
+            updatedAt: { timestampValue: '2026-12-29T10:00:00.000Z' },
+          },
+          updateTime: '2026-12-29T10:00:00.000Z',
+        }),
+        beginTx: async () => 'tx-reserve-limit',
+        commitTx: async () => {
+          throw new Error('commitTx não deve ser chamado quando usedCount >= monthlyLimit');
+        },
+        rollbackTx: async () => {
+          rolledBackAtLimit += 1;
+        },
+      },
+    });
+    assert.deepEqual(reserveAtLimit, { allowed: false, previousUsed: 60, newUsed: 60 });
+    assert.equal(rolledBackAtLimit, 1);
+
     resetWorkerRateLimitsForTests();
   } finally {
     if (fs.existsSync(savedAbs)) {

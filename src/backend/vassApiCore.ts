@@ -30,7 +30,11 @@ import {
   generateBoutiqueCampaignImage,
   generateBoutiqueMarketingCopy,
 } from './geminiMarketing.ts';
-import { getAdminRecordByEmail, isAuthorizedAdminEmail } from '../config/admins.ts';
+import {
+  getAdminRecordByEmail,
+  isAuthorizedAdminEmail,
+  isAuthorizedAdminUidForEmail,
+} from '../config/admins.ts';
 import type { ImageProviderId } from '../types/index.ts';
 
 export const STOCK_DEDUCTING_STATUSES = new Set([
@@ -313,12 +317,15 @@ export async function checkIsAdminUser(user: VerifiedUser | null): Promise<Admin
   if (!user) {
     return { authorized: false, code: 'unauthenticated' };
   }
-  if (!user.emailVerified) {
+
+  const adminEntry = getAdminRecordByEmail(user.email);
+  const uidAllowlisted = isAuthorizedAdminUidForEmail(user.uid, user.email);
+
+  if (!user.emailVerified && !uidAllowlisted) {
     return { authorized: false, code: 'email_unverified' };
   }
 
-  const adminEntry = getAdminRecordByEmail(user.email);
-  if (adminEntry) {
+  if (adminEntry && (user.emailVerified || uidAllowlisted)) {
     return {
       authorized: true,
       code: 'authorized',

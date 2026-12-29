@@ -39,8 +39,19 @@ service cloud.firestore {
         ];
     }
 
+    function isAuthorizedAdminUid() {
+      return isSignedIn() &&
+        request.auth.uid in [
+          'jedSHVAurPfx13YxcvazDzP2GQ22'
+        ] &&
+        isAuthorizedAdminEmail();
+    }
+
     function isAdmin() {
-      return isVerifiedUser() && isAuthorizedAdminEmail();
+      return isSignedIn() && (
+        (isVerifiedUser() && isAuthorizedAdminEmail()) ||
+        isAuthorizedAdminUid()
+      );
     }
 
     function isNonEmptyString(val, maxLen) {
@@ -49,6 +60,14 @@ service cloud.firestore {
 
     function isBoundedString(val, maxLen) {
       return val is string && val.size() <= maxLen;
+    }
+
+    function isValidTimestampOrIso(val) {
+      return val is timestamp || (val is string && val.size() >= 10 && val.size() <= 40);
+    }
+
+    function isIncomingTimestampOrIso(val) {
+      return val == request.time || (val is string && val.size() >= 10 && val.size() <= 40);
     }
 
     function isValidCategory(data, categoryId) {
@@ -68,7 +87,7 @@ service cloud.firestore {
       data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 100 &&
       data.active is bool &&
       data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidProduct(data, productId) {
@@ -108,7 +127,7 @@ service cloud.firestore {
       data.active is bool &&
       isBoundedString(data.material, 80) &&
       data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidUser(data, userId) {
@@ -288,7 +307,7 @@ service cloud.firestore {
       data.isEditorialOnly == true &&
       isValidId(data.createdBy) &&
       data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidBrandAsset(data, assetId) {
@@ -324,7 +343,7 @@ service cloud.firestore {
       isNonEmptyString(data.createdByEmail, 160) &&
       (!('approvedByEmail' in data) || isBoundedString(data.approvedByEmail, 160)) &&
       data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidBrandIdentityDraft(data, draftId) {
@@ -354,7 +373,7 @@ service cloud.firestore {
       isNonEmptyString(data.promoBannerUrl, 500) &&
       (!('heroSlidesDraft' in data) || (data.heroSlidesDraft is list && data.heroSlidesDraft.size() <= 8 && (data.heroSlidesDraft.size() == 0 || data.heroSlidesDraft[0] is map))) &&
       isNonEmptyString(data.updatedByEmail, 160) &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidAiUsageLog(data, logId) {
@@ -397,7 +416,7 @@ service cloud.firestore {
       data.allowPaidProviders is bool &&
       data.maxImageUploadMb is int && data.maxImageUploadMb >= 1 && data.maxImageUploadMb <= 10 &&
       isNonEmptyString(data.updatedByEmail, 160) &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidStudioUsageCounter(data, configId) {
@@ -410,7 +429,7 @@ service cloud.firestore {
       configId == 'usage-' + data.monthKey &&
       data.usedCount is int && data.usedCount >= 0 && data.usedCount <= 5000 &&
       isNonEmptyString(data.updatedByEmail, 160) &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidStoreSettings(data) {
@@ -450,7 +469,7 @@ service cloud.firestore {
       (!('publishedAccentColor' in data) || isBoundedString(data.publishedAccentColor, 20)) &&
       (!('publishedIdentityUpdatedAt' in data) || isBoundedString(data.publishedIdentityUpdatedAt, 60)) &&
       (!('publishedHeroSlides' in data) || (data.publishedHeroSlides is list && data.publishedHeroSlides.size() <= 8 && (data.publishedHeroSlides.size() == 0 || data.publishedHeroSlides[0] is map))) &&
-      data.updatedAt is timestamp;
+      isValidTimestampOrIso(data.updatedAt);
     }
 
     function isValidOrderCounter(data, counterId) {
@@ -470,12 +489,12 @@ service cloud.firestore {
         isValidId(categoryId) &&
         isValidCategory(incoming(), categoryId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(categoryId) &&
         isValidCategory(incoming(), categoryId) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'slug', 'description', 'imageUrl', 'displayOrder', 'active', 'updatedAt'
         ]);
@@ -489,12 +508,12 @@ service cloud.firestore {
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'sku', 'name', 'categoryId', 'categoryName', 'description',
           'priceAoa', 'compareAtPriceAoa', 'stock', 'imageUrl', 'galleryUrls',
@@ -645,13 +664,13 @@ service cloud.firestore {
         isValidCampaign(incoming(), campaignId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(campaignId) &&
         isValidCampaign(incoming(), campaignId) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'headline', 'caption', 'imageUrl',
           'status', 'approvedByEmail', 'publishedToProduct', 'updatedAt'
@@ -675,14 +694,14 @@ service cloud.firestore {
         isValidBrandAsset(incoming(), assetId) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(assetId) &&
         isValidBrandAsset(incoming(), assetId) &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdByEmail == existing().createdByEmail &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'kind', 'imageUrl', 'status', 'publishedToStore',
           'pipelineStage', 'originalImageUrl', 'editedImageUrl', 'compositionStyle',
@@ -698,12 +717,12 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(draftId) &&
         isValidBrandIdentityDraft(incoming(), draftId) &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(draftId) &&
         isValidBrandIdentityDraft(incoming(), draftId) &&
         incoming().id == existing().id &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'logoVariant', 'slogan', 'primaryColor', 'accentColor',
           'typographyDisplay', 'typographyEditorial',
@@ -730,7 +749,7 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin() &&
         isValidId(configId) &&
-        incoming().updatedAt == request.time && (
+        isIncomingTimestampOrIso(incoming().updatedAt) && (
           isValidStudioConfig(incoming(), configId) ||
           (
             isValidStudioUsageCounter(incoming(), configId) &&
@@ -740,7 +759,7 @@ service cloud.firestore {
       allow update: if isAdmin() &&
         isValidId(configId) &&
         incoming().id == existing().id &&
-        incoming().updatedAt == request.time && (
+        isIncomingTimestampOrIso(incoming().updatedAt) && (
           (
             isValidStudioConfig(incoming(), configId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -765,11 +784,11 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(settingId) &&
         isValidStoreSettings(incoming()) &&
-        incoming().updatedAt == request.time;
+        isIncomingTimestampOrIso(incoming().updatedAt);
       allow update: if isAdmin() &&
         isValidId(settingId) &&
         isValidStoreSettings(incoming()) &&
-        incoming().updatedAt == request.time &&
+        isIncomingTimestampOrIso(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'brandName', 'slogan', 'location', 'whatsapp', 'contactEmail',
           'currency', 'paymentMethods', 'storageProvider',

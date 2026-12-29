@@ -47,7 +47,10 @@ import {
 } from '../components/admin/AdminVisualCatalogTab';
 import { AdminVisualIdentityTab } from '../components/admin/AdminVisualIdentityTab';
 import { VassCreativeStudio } from '../components/admin/VassCreativeStudio';
-import { isAuthorizedAdminEmail } from '../config/admins';
+import {
+  isAuthorizedAdminEmail,
+  isAuthorizedAdminUidForEmail,
+} from '../config/admins';
 import { BRAND_INFO, VISUAL_ASSETS } from '../config/brand';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -245,6 +248,7 @@ export function AdminPage({
     hasUser: Boolean(user),
     emailVerified: Boolean(user?.emailVerified),
     isAuthorizedEmail: isAuthorizedAdminEmail(user?.email),
+    isUidAllowlisted: isAuthorizedAdminUidForEmail(user?.uid, user?.email),
     backendVerified: backendAdminVerified,
   });
 

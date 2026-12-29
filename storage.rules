@@ -16,10 +16,19 @@ service firebase.storage {
         ];
     }
 
-    function isVerifiedAdmin() {
+    function isAuthorizedAdminUid() {
       return request.auth != null &&
-        request.auth.token.email_verified == true &&
+        request.auth.uid in [
+          'jedSHVAurPfx13YxcvazDzP2GQ22'
+        ] &&
         isAuthorizedAdminEmail();
+    }
+
+    function isVerifiedAdmin() {
+      return request.auth != null && (
+        (request.auth.token.email_verified == true && isAuthorizedAdminEmail()) ||
+        isAuthorizedAdminUid()
+      );
     }
 
     function isValidImageFileName(fileName) {

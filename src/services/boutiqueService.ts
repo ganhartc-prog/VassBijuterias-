@@ -13,6 +13,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { isAuthorizedAdminUidForEmail } from '../config/admins';
 import { getApiUrl } from '../config/api';
 import {
   BRAND_INFO,
@@ -51,9 +52,15 @@ import type {
 } from '../types';
 import { BLUEPRINT_LIMITS, isSafeMediaUrl, sanitizeText, slugifyId } from '../utils/formatters';
 
-async function getVerifiedBearerToken(): Promise<string> {
+async function getVerifiedBearerToken(options?: { allowAdminUid?: boolean }): Promise<string> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !currentUser.emailVerified) {
+  if (!currentUser) {
+    throw new Error('Inicie sessão para continuar.');
+  }
+  const allowedByAdminUid =
+    options?.allowAdminUid === true &&
+    isAuthorizedAdminUidForEmail(currentUser.uid, currentUser.email);
+  if (!currentUser.emailVerified && !allowedByAdminUid) {
     throw new Error('Inicie sessão com uma conta verificada para continuar.');
   }
   return currentUser.getIdToken();
@@ -73,7 +80,7 @@ export async function verifyAdminSessionBackend(): Promise<BackendAdminSessionRe
   if (!currentUser) {
     return { authorized: false, code: 'unauthenticated' };
   }
-  if (!currentUser.emailVerified) {
+  if (!currentUser.emailVerified && !isAuthorizedAdminUidForEmail(currentUser.uid, currentUser.email)) {
     return { authorized: false, code: 'email_unverified', uid: currentUser.uid, email: currentUser.email ?? undefined };
   }
   try {
@@ -267,7 +274,7 @@ export async function recordStockMovementBackend(params: {
   newStock: number;
   delta: number;
 }> {
-  const token = await getVerifiedBearerToken();
+  const token = await getVerifiedBearerToken({ allowAdminUid: true });
   const res = await fetch(getApiUrl('/api/admin/stock/movement'), {
     method: 'POST',
     headers: {
@@ -660,7 +667,7 @@ export async function transitionOrderStatusBackend(params: {
   toStatus: OrderStatus;
   stockDeducted: boolean;
 }> {
-  const token = await getVerifiedBearerToken();
+  const token = await getVerifiedBearerToken({ allowAdminUid: true });
   const res = await fetch(getApiUrl('/api/admin/orders/transition'), {
     method: 'POST',
     headers: {

@@ -292,31 +292,36 @@ export async function reserveMonthlyUsageSlot(params: {
   monthlyLimit: number;
   performedByEmail: string;
   now?: Date;
+  deps?: MonthlyUsageDeps;
 }): Promise<ReserveSlotResult> {
   const now = params.now ?? new Date();
   const monthKey = getCurrentUtcMonthKey(now);
   const docId = `usage-${monthKey}`;
   const docPath = `studioConfig/${docId}`;
   const { dbPath } = getFirestoreDbBase();
+  const getDoc = params.deps?.getDoc ?? getFirestoreDocRest;
+  const beginTx = params.deps?.beginTx ?? beginFirestoreTransaction;
+  const commitTx = params.deps?.commitTx ?? commitFirestoreTransaction;
+  const rollbackTx = params.deps?.rollbackTx ?? rollbackFirestoreTransaction;
 
   let tx = '';
   try {
-    tx = await beginFirestoreTransaction(params.idToken);
-    const existing = await getFirestoreDocRest(docPath, params.idToken, tx);
+    tx = await beginTx(params.idToken);
+    const existing = await getDoc(docPath, params.idToken, tx);
     let previousUsed = 0;
 
     if (existing) {
       const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(existing);
       const val = Number(parsed.usedCount);
       if (!Number.isFinite(val) || val < 0) {
-        await rollbackFirestoreTransaction(params.idToken, tx);
+        await rollbackTx(params.idToken, tx);
         throw new Error(`Valor inválido de usedCount em ${docPath}.`);
       }
       previousUsed = Math.floor(val);
     }
 
     if (previousUsed >= params.monthlyLimit) {
-      await rollbackFirestoreTransaction(params.idToken, tx);
+      await rollbackTx(params.idToken, tx);
       return {
         allowed: false,
         previousUsed,
@@ -327,12 +332,12 @@ export async function reserveMonthlyUsageSlot(params: {
     const nextUsed = previousUsed + 1;
     const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160);
     if (!updatedByEmail) {
-      await rollbackFirestoreTransaction(params.idToken, tx);
+      await rollbackTx(params.idToken, tx);
       throw new Error(`Email de administrador ausente para atualizar ${docPath}.`);
     }
 
     if (!existing) {
-      await commitFirestoreTransaction(
+      await commitTx(
         [
           {
             update: {
@@ -352,14 +357,12 @@ export async function reserveMonthlyUsageSlot(params: {
         tx,
       );
     } else {
-      await commitFirestoreTransaction(
+      await commitTx(
         [
           {
             update: {
-              name: `${dbPath}/documents/${docPath}`,
+              name: existing.name || `${dbPath}/documents/${docPath}`,
               fields: toFirestoreFields({
-                id: docId,
-                monthKey,
                 usedCount: nextUsed,
                 updatedByEmail,
               }),
@@ -383,7 +386,7 @@ export async function reserveMonthlyUsageSlot(params: {
     };
   } catch (err) {
     if (tx) {
-      await rollbackFirestoreTransaction(params.idToken, tx);
+      await rollbackTx(params.idToken, tx);
     }
     const detail = formatSafeErrorDetail(err);
     throw new StudioQuotaUnavailableError(

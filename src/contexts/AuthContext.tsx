@@ -20,7 +20,11 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { isAuthorizedAdminEmail } from '../config/admins';
+import {
+  isAuthorizedAdminEmail,
+  isAuthorizedAdminIdentity,
+  isAuthorizedAdminUidForEmail,
+} from '../config/admins';
 import { auth, googleProvider, testFirestoreConnection } from '../config/firebase';
 import {
   fetchUserProfile,
@@ -110,7 +114,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const backendCheck = await verifyAdminSessionBackend();
       setBackendAuthStatus(backendCheck.code);
-      if (backendCheck.authorized && firebaseUser.emailVerified && isAuthorizedAdminEmail(firebaseUser.email)) {
+      if (
+        backendCheck.authorized &&
+        isAuthorizedAdminIdentity({
+          uid: firebaseUser.uid,
+          email: firebaseUser.email,
+          emailVerified: firebaseUser.emailVerified,
+        })
+      ) {
         setBackendAdminVerified(true);
         setAdminRoleLabel(backendCheck.label ?? 'Administração');
       } else {
@@ -135,8 +146,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loadProfileAndRole]);
 
   const isAdmin = useMemo(() => {
-    if (!authReady || !user || !user.emailVerified) return false;
-    return isAuthorizedAdminEmail(user.email) && backendAdminVerified;
+    if (!authReady || !user) return false;
+    return (
+      isAuthorizedAdminIdentity({
+        uid: user.uid,
+        email: user.email,
+        emailVerified: user.emailVerified,
+      }) && backendAdminVerified
+    );
   }, [authReady, user, backendAdminVerified]);
 
   const signInWithGoogle = useCallback(async () => {
@@ -166,7 +183,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setIsSigningIn(true);
       try {
         const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
-        if (!credential.user.emailVerified) {
+        const uidAllowlisted = isAuthorizedAdminUidForEmail(
+          credential.user.uid,
+          credential.user.email,
+        );
+        if (!credential.user.emailVerified && !uidAllowlisted) {
           pushToast({
             type: 'info',
             title: 'Verificação de email necessária',

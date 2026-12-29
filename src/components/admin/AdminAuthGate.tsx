@@ -16,7 +16,10 @@ import {
 } from 'lucide-react';
 import { BrandLogoSvg } from '../../assets/BrandLogos';
 import { SafeImage } from '../SafeImage';
-import { isAuthorizedAdminEmail } from '../../config/admins';
+import {
+  isAuthorizedAdminEmail,
+  isAuthorizedAdminUidForEmail,
+} from '../../config/admins';
 import { BRAND_INFO, VISUAL_ASSETS } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { evaluateAdminAccess } from '../../router/routes';
@@ -57,6 +60,7 @@ export function AdminAuthGate({ onBackToStore }: AdminAuthGateProps) {
     hasUser: Boolean(user),
     emailVerified: Boolean(user?.emailVerified),
     isAuthorizedEmail: isAuthorizedAdminEmail(user?.email),
+    isUidAllowlisted: isAuthorizedAdminUidForEmail(user?.uid, user?.email),
     backendVerified: backendAdminVerified,
   });
 

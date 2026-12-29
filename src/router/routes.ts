@@ -245,11 +245,12 @@ export function evaluateAdminAccess(params: {
   hasUser: boolean;
   emailVerified: boolean;
   isAuthorizedEmail: boolean;
+  isUidAllowlisted?: boolean;
   backendVerified: boolean;
 }): AdminAccessDecision {
   if (!params.authReady) return 'loading';
   if (!params.hasUser) return 'unauthenticated';
-  if (!params.emailVerified) return 'email_unverified';
+  if (!params.emailVerified && !params.isUidAllowlisted) return 'email_unverified';
   if (!params.isAuthorizedEmail || !params.backendVerified) return 'forbidden';
   return 'granted';
 }

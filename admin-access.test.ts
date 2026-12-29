@@ -14,7 +14,10 @@ import path from 'node:path';
 import {
   AUTHORIZED_ADMINS,
   getAuthorizedAdminEmails,
+  getAuthorizedAdminUids,
   isAuthorizedAdminEmail,
+  isAuthorizedAdminIdentity,
+  isAuthorizedAdminUidForEmail,
 } from './src/config/admins.ts';
 import { DEFAULT_HERO_SLIDES } from './src/config/brand.ts';
 import {
@@ -223,6 +226,46 @@ async function runTests(): Promise<void> {
   assert.equal(unverifiedTestAdmin.authorized, false);
   assert.equal(unverifiedTestAdmin.code, 'email_unverified');
 
+  // UID explícito vinculado à conta Email/Palavra-passe autorizada (jedSHVAurPfx13YxcvazDzP2GQ22)
+  assert.deepEqual(getAuthorizedAdminUids(), ['jedSHVAurPfx13YxcvazDzP2GQ22']);
+  assert.equal(isAuthorizedAdminUidForEmail('jedSHVAurPfx13YxcvazDzP2GQ22', 'rotaao.inc@gmail.com'), true);
+  assert.equal(isAuthorizedAdminUidForEmail('jedSHVAurPfx13YxcvazDzP2GQ22', 'fed.tech1002@gmail.com'), false);
+  assert.equal(isAuthorizedAdminUidForEmail('uid-aleatorio', 'rotaao.inc@gmail.com'), false);
+  assert.equal(
+    isAuthorizedAdminIdentity({
+      uid: 'jedSHVAurPfx13YxcvazDzP2GQ22',
+      email: 'rotaao.inc@gmail.com',
+      emailVerified: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isAuthorizedAdminIdentity({
+      uid: 'uid-aleatorio',
+      email: 'rotaao.inc@gmail.com',
+      emailVerified: false,
+    }),
+    false,
+  );
+
+  const allowlistedUidAdmin = await checkIsAdminUser({
+    uid: 'jedSHVAurPfx13YxcvazDzP2GQ22',
+    email: 'rotaao.inc@gmail.com',
+    emailVerified: false,
+    idToken: 'token-check',
+  });
+  assert.equal(allowlistedUidAdmin.authorized, true);
+  assert.equal(allowlistedUidAdmin.code, 'authorized');
+
+  const wrongEmailWithAllowlistedUid = await checkIsAdminUser({
+    uid: 'jedSHVAurPfx13YxcvazDzP2GQ22',
+    email: 'fed.tech1002@gmail.com',
+    emailVerified: false,
+    idToken: 'token-check',
+  });
+  assert.equal(wrongEmailWithAllowlistedUid.authorized, false);
+  assert.equal(wrongEmailWithAllowlistedUid.code, 'email_unverified');
+
   for (const unauthorizedEmail of [
     'fed.tech1002@gmail.com',
     'cliente@exemplo.com',
@@ -260,6 +303,17 @@ async function runTests(): Promise<void> {
       backendVerified: false,
     }),
     'email_unverified',
+  );
+  assert.equal(
+    evaluateAdminAccess({
+      authReady: true,
+      hasUser: true,
+      emailVerified: false,
+      isAuthorizedEmail: true,
+      isUidAllowlisted: true,
+      backendVerified: true,
+    }),
+    'granted',
   );
   assert.equal(
     evaluateAdminAccess({

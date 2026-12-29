@@ -3,7 +3,10 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { pageTransition } from './animations/motionPresets';
 import { CartDrawer } from './components/CartDrawer';
 import { FavoritesDrawer } from './components/FavoritesDrawer';
-import { isAuthorizedAdminEmail } from './config/admins';
+import {
+  isAuthorizedAdminEmail,
+  isAuthorizedAdminUidForEmail,
+} from './config/admins';
 import { getStorefrontUrl } from './config/api';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CartProvider, useCart } from './contexts/CartContext';
@@ -191,6 +194,7 @@ function BoutiqueAppRouter() {
       hasUser: Boolean(user),
       emailVerified: Boolean(user?.emailVerified),
       isAuthorizedEmail: isAuthorizedAdminEmail(user?.email),
+      isUidAllowlisted: isAuthorizedAdminUidForEmail(user?.uid, user?.email),
       backendVerified: backendAdminVerified,
     });
     const nextStorageKey = 'vass_admin_next_path';
