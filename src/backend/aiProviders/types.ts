@@ -98,7 +98,7 @@ export function sanitizeProductAnalysis(raw: unknown): AiProductAnalysis | null 
     artisticDirection: sanitizePromptInput(obj.artisticDirection, 320),
     recommendedSceneId: sanitizePromptInput(obj.recommendedSceneId, 60),
     providerId: 'gemini',
-    modelId: sanitizePromptInput(obj.modelId, 80) || 'gemini-2.5-flash',
+    modelId: sanitizePromptInput(obj.modelId, 80) || 'gemini-3.5-flash-lite',
   };
 }
 
@@ -185,7 +185,7 @@ export function resolveAdapterCapability(
     availability,
     envConfigured,
     verifiedStatusNote: isQuotaBlockedNoBilling
-      ? `${adapter.quotaBlockedReason!} (HTTP 429 confirmado no teste). Gemini texto/visão (gemini-2.5-flash com fallback gratuito gemini-2.5-flash-lite) continua ativo.`
+      ? `${adapter.quotaBlockedReason!} (HTTP 429 confirmado no teste). Gemini texto/visão (gemini-3.5-flash-lite com fallback gratuito gemini-2.5-flash-lite) continua ativo.`
       : adapter.verifiedStatusNote,
   };
 }

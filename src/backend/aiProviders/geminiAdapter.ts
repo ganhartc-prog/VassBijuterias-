@@ -39,7 +39,7 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-export const GEMINI_TEXT_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const GEMINI_TEXT_PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_TEXT_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
 
 export function isGeminiRetryableFreeFallbackError(err: unknown): boolean {
@@ -54,10 +54,10 @@ export function isGeminiRetryableFreeFallbackError(err: unknown): boolean {
           ? e.code
           : undefined;
   if (numericStatus !== undefined) {
-    return numericStatus === 503 || numericStatus === 429;
+    return numericStatus === 503 || numericStatus === 429 || numericStatus === 404;
   }
   const msg = typeof e.message === 'string' ? e.message : '';
-  return /\b(?:503|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|rate limit/i.test(
+  return /\b(?:503|429|404)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND|no longer available|high demand|overloaded|rate limit/i.test(
     msg,
   );
 }
@@ -305,7 +305,7 @@ export const GEMINI_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
     pricingMode: 'free_quota_limited',
     pricingNote: 'Sem quota gratuita de imagem — bloqueado sem billing.',
     verifiedStatusNote:
-      'Sem quota gratuita de imagem — bloqueado sem billing (HTTP 429 confirmado no teste). Gemini texto/visão (gemini-2.5-flash com fallback gratuito gemini-2.5-flash-lite) continua ativo.',
+      'Sem quota gratuita de imagem — bloqueado sem billing (HTTP 429 confirmado no teste). Gemini texto/visão (gemini-3.5-flash-lite com fallback gratuito gemini-2.5-flash-lite) continua ativo.',
     quotaBlockedReason: 'Sem quota gratuita de imagem — bloqueado sem billing.',
   }),
   createGeminiImageAdapter({

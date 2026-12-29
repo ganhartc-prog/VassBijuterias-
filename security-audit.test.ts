@@ -1643,8 +1643,8 @@ async function runSecurityAuditTests(): Promise<void> {
       globalThis.fetch = originalFetch;
     }
 
-    // 14. Gemini texto/visão em produção: gemini-2.5-flash com fallback gratuito para gemini-2.5-flash-lite em 503/429
-    assert.equal(GEMINI_TEXT_PRIMARY_MODEL, 'gemini-2.5-flash');
+    // 14. Gemini texto/visão em produção: gemini-3.5-flash-lite com fallback gratuito para gemini-2.5-flash-lite em 503/429/404
+    assert.equal(GEMINI_TEXT_PRIMARY_MODEL, 'gemini-3.5-flash-lite');
     assert.equal(GEMINI_TEXT_FALLBACK_MODEL, 'gemini-2.5-flash-lite');
 
     const primaryModelsCalled: string[] = [];
@@ -1652,21 +1652,21 @@ async function runSecurityAuditTests(): Promise<void> {
       primaryModelsCalled.push(modelId);
       return `ok:${modelId}`;
     });
-    assert.deepEqual(primaryModelsCalled, ['gemini-2.5-flash']);
-    assert.equal(primaryOk.modelUsed, 'gemini-2.5-flash');
+    assert.deepEqual(primaryModelsCalled, ['gemini-3.5-flash-lite']);
+    assert.equal(primaryOk.modelUsed, 'gemini-3.5-flash-lite');
     assert.equal(primaryOk.usedFallback, false);
 
     const fallback503Called: string[] = [];
     const fallbackOn503 = await generateGeminiWithFreeFallback(async (modelId) => {
       fallback503Called.push(modelId);
-      if (modelId === 'gemini-2.5-flash') {
+      if (modelId === 'gemini-3.5-flash-lite') {
         throw Object.assign(new Error('503 UNAVAILABLE: This model is currently experiencing high demand.'), {
           status: 503,
         });
       }
       return `recovered:${modelId}`;
     });
-    assert.deepEqual(fallback503Called, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    assert.deepEqual(fallback503Called, ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']);
     assert.equal(fallbackOn503.modelUsed, 'gemini-2.5-flash-lite');
     assert.equal(fallbackOn503.usedFallback, true);
     assert.equal(fallbackOn503.result, 'recovered:gemini-2.5-flash-lite');
@@ -1674,15 +1674,30 @@ async function runSecurityAuditTests(): Promise<void> {
     const fallback429Called: string[] = [];
     const fallbackOn429 = await generateGeminiWithFreeFallback(async (modelId) => {
       fallback429Called.push(modelId);
-      if (modelId === 'gemini-2.5-flash') {
+      if (modelId === 'gemini-3.5-flash-lite') {
         throw new Error('429 RESOURCE_EXHAUSTED rate limit');
       }
       return `recovered:${modelId}`;
     });
-    assert.deepEqual(fallback429Called, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    assert.deepEqual(fallback429Called, ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']);
     assert.equal(fallbackOn429.modelUsed, 'gemini-2.5-flash-lite');
     assert.equal(fallbackOn429.usedFallback, true);
 
+    const fallback404Called: string[] = [];
+    const fallbackOn404 = await generateGeminiWithFreeFallback(async (modelId) => {
+      fallback404Called.push(modelId);
+      if (modelId === 'gemini-3.5-flash-lite') {
+        throw Object.assign(new Error('NOT_FOUND: models/gemini-3.5-flash-lite is no longer available.'), {
+          status: 404,
+        });
+      }
+      return `recovered:${modelId}`;
+    });
+    assert.deepEqual(fallback404Called, ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']);
+    assert.equal(fallbackOn404.modelUsed, 'gemini-2.5-flash-lite');
+    assert.equal(fallbackOn404.usedFallback, true);
+
+    assert.equal(isGeminiRetryableFreeFallbackError(new Error('404 NOT_FOUND')), true);
     assert.equal(isGeminiRetryableFreeFallbackError(Object.assign(new Error('API key not valid'), { status: 400 })), false);
     assert.equal(isGeminiRetryableFreeFallbackError(Object.assign(new Error('PERMISSION_DENIED'), { status: 403 })), false);
 
@@ -1695,7 +1710,7 @@ async function runSecurityAuditTests(): Promise<void> {
         }),
       /API key not valid/,
     );
-    assert.deepEqual(badKeyCalls, ['gemini-2.5-flash'], 'Erro 400 não deve tentar fallback');
+    assert.deepEqual(badKeyCalls, ['gemini-3.5-flash-lite'], 'Erro 400 não deve tentar fallback');
 
     const studioUiSource = fs.readFileSync(
       path.join(process.cwd(), 'src/components/admin/VassCreativeStudio.tsx'),
