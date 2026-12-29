@@ -1,3 +1,7 @@
+import {
+  setCloudflareAiBinding,
+  type CloudflareAiBinding,
+} from './backend/aiProviders/cloudflareAdapter.ts';
 import firebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 import { setFirebaseAppletConfig } from './backend/firestoreRest.ts';
 import {
@@ -23,6 +27,7 @@ export interface WorkerAssetsBinding {
 
 export interface WorkerEnv {
   ASSETS?: WorkerAssetsBinding;
+  AI?: CloudflareAiBinding;
   WORKER_MODE?: string;
   GEMINI_API_KEY?: string;
   NVIDIA_API_KEY?: string;
@@ -38,12 +43,105 @@ export interface WorkerEnv {
 
 const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Rate limiter em janela deslizante por isolate do Cloudflare Worker.
+ * LIMITAÇÃO DOCUMENTADA: a memória do Map é local a cada isolate (não é partilhada entre
+ * múltiplos isolates/PoPs em picos paralelos). A proteção persistente global contra
+ * excesso de chamadas IA é garantida pela quota mensal 60 em Firestore (fail-closed).
+ * Para bloqueio global no edge sem custos adicionais, configurar também uma regra gratuita
+ * de WAF/Rate Limiting no painel do Cloudflare.
+ */
+interface WorkerRateBucket {
+  bucketName: string;
+  windowMs: number;
+  maxRequests: number;
+  hits: Map<string, number[]>;
+}
+
+const WORKER_RATE_BUCKETS: Record<'global' | 'sensitive' | 'checkout', WorkerRateBucket> = {
+  global: { bucketName: 'api-global', windowMs: 60_000, maxRequests: 180, hits: new Map() },
+  sensitive: { bucketName: 'api-sensitive', windowMs: 60_000, maxRequests: 60, hits: new Map() },
+  checkout: { bucketName: 'api-checkout', windowMs: 300_000, maxRequests: 25, hits: new Map() },
+};
+
+function getClientIpKey(request: Request): string {
+  const cfIp = request.headers.get('CF-Connecting-IP')?.trim();
+  if (cfIp) return cfIp;
+  const xff = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (xff) return xff;
+  return 'unknown';
+}
+
+function checkRateBucket(
+  bucket: WorkerRateBucket,
+  ipKey: string,
+  now: number,
+): { limited: false } | { limited: true; retryAfterSec: number } {
+  const cutoff = now - bucket.windowMs;
+  if (bucket.hits.size > 5000) {
+    for (const [k, stamps] of bucket.hits.entries()) {
+      if (!stamps.length || stamps[stamps.length - 1] <= cutoff) {
+        bucket.hits.delete(k);
+      }
+    }
+  }
+  const key = `${bucket.bucketName}:${ipKey}`;
+  const recent = (bucket.hits.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= bucket.maxRequests) {
+    const retryAfterSec = Math.max(1, Math.ceil((recent[0] + bucket.windowMs - now) / 1000));
+    bucket.hits.set(key, recent);
+    return { limited: true, retryAfterSec };
+  }
+  recent.push(now);
+  bucket.hits.set(key, recent);
+  return { limited: false };
+}
+
+function evaluateWorkerRateLimits(
+  request: Request,
+  apiPath: string,
+): { limited: false } | { limited: true; retryAfterSec: number } {
+  const now = Date.now();
+  const ipKey = getClientIpKey(request);
+
+  const globalCheck = checkRateBucket(WORKER_RATE_BUCKETS.global, ipKey, now);
+  if (globalCheck.limited) return globalCheck;
+
+  const isSensitive =
+    apiPath.startsWith('/api/admin/') ||
+    apiPath === '/api/admin' ||
+    apiPath.startsWith('/api/media/') ||
+    apiPath.startsWith('/api/marketing/') ||
+    apiPath.startsWith('/api/studio/');
+
+  if (isSensitive) {
+    const sensitiveCheck = checkRateBucket(WORKER_RATE_BUCKETS.sensitive, ipKey, now);
+    if (sensitiveCheck.limited) return sensitiveCheck;
+  }
+
+  if (apiPath === '/api/orders/checkout') {
+    const checkoutCheck = checkRateBucket(WORKER_RATE_BUCKETS.checkout, ipKey, now);
+    if (checkoutCheck.limited) return checkoutCheck;
+  }
+
+  return { limited: false };
+}
+
+export function resetWorkerRateLimitsForTests(): void {
+  WORKER_RATE_BUCKETS.global.hits.clear();
+  WORKER_RATE_BUCKETS.sensitive.hits.clear();
+  WORKER_RATE_BUCKETS.checkout.hits.clear();
+}
+
 function syncEdgeEnvToProcessEnv(env: WorkerEnv): void {
   setFirebaseAppletConfig({
     apiKey: firebaseConfig.apiKey,
     projectId: firebaseConfig.projectId,
     firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
   });
+
+  // Liga/desliga o binding nativo Workers AI ([ai] binding = "AI") para este pedido
+  setCloudflareAiBinding(env.AI ?? null);
 
   if (typeof process !== 'undefined' && process.env) {
     const keys: Array<keyof WorkerEnv> = [
@@ -147,6 +245,19 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
   const url = new URL(request.url);
   const apiPath = url.pathname.replace(/\/+$/, '') || '/api';
   const authHeader = request.headers.get('Authorization');
+
+  const rateCheck = evaluateWorkerRateLimits(request, apiPath);
+  if (rateCheck.limited) {
+    headers.set('Retry-After', String(rateCheck.retryAfterSec));
+    return jsonResponse(
+      429,
+      {
+        error:
+          'Demasiados pedidos em pouco tempo. Aguarde alguns segundos antes de tentar novamente.',
+      },
+      headers,
+    );
+  }
 
   if (request.method === 'GET' && apiPath === '/api/health') {
     const out = handleHealth();
@@ -258,7 +369,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (parsed.ok === false) {
       return jsonResponse(parsed.status, { error: parsed.error }, headers);
     }
-    const out = await handleMarketingGenerateCopy(parsed.body);
+    const out = await handleMarketingGenerateCopy(authResult.user, parsed.body);
     return jsonResponse(out.status, out.data, headers);
   }
 
@@ -275,7 +386,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
     if (parsed.ok === false) {
       return jsonResponse(parsed.status, { error: parsed.error }, headers);
     }
-    const out = await handleMarketingGenerateImage(parsed.body);
+    const out = await handleMarketingGenerateImage(authResult.user, parsed.body);
     return jsonResponse(out.status, out.data, headers);
   }
 

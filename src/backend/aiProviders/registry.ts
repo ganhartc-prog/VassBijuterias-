@@ -11,9 +11,10 @@ import {
   fromFirestoreDoc,
   getFirestoreDbBase,
   getFirestoreDocRest,
-  listFirestoreCollectionRest,
+  listAllFirestoreCollectionRest,
   rollbackFirestoreTransaction,
   toFirestoreFields,
+  type FirestoreDocument,
 } from '../firestoreRest.ts';
 import { APIMIX_IMAGE_ADAPTERS } from './apimixAdapter.ts';
 import { CLOUDFLARE_IMAGE_ADAPTERS } from './cloudflareAdapter.ts';
@@ -37,6 +38,15 @@ export const DEFAULT_STUDIO_QUOTA: StudioQuotaSettings = {
   maxImageUploadMb: 5,
 };
 
+export class StudioQuotaUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = 'quota_unavailable';
+  constructor(message: string) {
+    super(message);
+    this.name = 'StudioQuotaUnavailableError';
+  }
+}
+
 export function findAdapter(
   providerId: ImageProviderId,
   modelId: string,
@@ -46,48 +56,86 @@ export function findAdapter(
   );
 }
 
+/**
+ * Lê studioConfig/settings em modo fail-closed:
+ * - Se o documento não existir (null / 404), devolve DEFAULT_STUDIO_QUOTA (60, pagos bloqueados, 5 MB).
+ * - Se ocorrer erro de rede/permissão/Firestore, lança StudioQuotaUnavailableError em vez de ignorar.
+ */
 export async function getStudioQuotaConfig(
   idToken: string,
 ): Promise<StudioQuotaSettings> {
+  let doc: FirestoreDocument | null;
   try {
-    const doc = await getFirestoreDocRest('studioConfig/settings', idToken);
-    if (!doc) return DEFAULT_STUDIO_QUOTA;
-    const parsed = fromFirestoreDoc<Partial<StudioQuotaSettings>>(doc);
-    return {
-      monthlyLimit: Math.max(1, Math.min(5000, Math.round(Number(parsed.monthlyLimit) || 60))),
-      allowPaidProviders: Boolean(parsed.allowPaidProviders),
-      maxImageUploadMb: Math.max(1, Math.min(10, Math.round(Number(parsed.maxImageUploadMb) || 5))),
-      updatedByEmail: parsed.updatedByEmail,
-      updatedAt: parsed.updatedAt,
-    };
-  } catch {
-    return DEFAULT_STUDIO_QUOTA;
+    doc = await getFirestoreDocRest('studioConfig/settings', idToken);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'erro desconhecido';
+    throw new StudioQuotaUnavailableError(
+      `Não foi possível verificar as definições de quota do estúdio (fail-closed): ${detail}`,
+    );
   }
+
+  if (!doc) return DEFAULT_STUDIO_QUOTA;
+  const parsed = fromFirestoreDoc<Partial<StudioQuotaSettings>>(doc);
+  return {
+    monthlyLimit: Math.max(1, Math.min(5000, Math.round(Number(parsed.monthlyLimit) || 60))),
+    allowPaidProviders: Boolean(parsed.allowPaidProviders),
+    maxImageUploadMb: Math.max(1, Math.min(10, Math.round(Number(parsed.maxImageUploadMb) || 5))),
+    updatedByEmail: parsed.updatedByEmail,
+    updatedAt: parsed.updatedAt,
+  };
 }
 
-export async function getMonthlyUsageCount(idToken: string): Promise<number> {
-  try {
-    const docs = await listFirestoreCollectionRest('aiUsageLogs', idToken);
-    const now = new Date();
-    const year = now.getUTCFullYear();
-    const month = now.getUTCMonth();
+/**
+ * Conta o uso mensal UTC a partir da lista completa de registos aiUsageLogs.
+ * Exclui apenas entradas bloqueadas (blocked_cost_control) e testes locais sem chave/binding.
+ * Qualquer health_check que tenha efetuado chamada real ao provider entra na contagem.
+ */
+export function countMonthlyUsageFromLogs(
+  logs: Array<Partial<AiUsageLog>>,
+  now: Date = new Date(),
+): number {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
 
-    let count = 0;
-    for (const d of docs) {
-      const log = fromFirestoreDoc<Partial<AiUsageLog>>(d);
-      if (log.phase === 'health_check' || log.status === 'blocked_cost_control') {
-        continue;
-      }
-      if (typeof log.createdAt === 'string') {
-        const dt = new Date(log.createdAt);
-        if (dt.getUTCFullYear() === year && dt.getUTCMonth() === month) {
-          count += 1;
-        }
+  let count = 0;
+  for (const log of logs) {
+    if (log.status === 'blocked_cost_control') {
+      continue;
+    }
+    if (
+      log.phase === 'health_check' &&
+      typeof log.note === 'string' &&
+      /(não configurada|em falta|não verificado|sem chamada de inferência)/i.test(log.note)
+    ) {
+      continue;
+    }
+    if (typeof log.createdAt === 'string') {
+      const dt = new Date(log.createdAt);
+      if (!Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === year && dt.getUTCMonth() === month) {
+        count += 1;
       }
     }
-    return count;
-  } catch {
-    return 0;
+  }
+  return count;
+}
+
+/**
+ * Lê todas as páginas de aiUsageLogs via nextPageToken e devolve a contagem mensal UTC.
+ * Fail-closed: em caso de falha ou paginação incompleta, lança StudioQuotaUnavailableError.
+ */
+export async function getMonthlyUsageCount(idToken: string): Promise<number> {
+  try {
+    const docs = await listAllFirestoreCollectionRest('aiUsageLogs', idToken, {
+      pageSize: 300,
+      maxPages: 50,
+    });
+    const parsedLogs = docs.map((d) => fromFirestoreDoc<Partial<AiUsageLog>>(d));
+    return countMonthlyUsageFromLogs(parsedLogs);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'erro desconhecido';
+    throw new StudioQuotaUnavailableError(
+      `Não foi possível contar o consumo mensal em aiUsageLogs — operação bloqueada por segurança (fail-closed): ${detail}`,
+    );
   }
 }
 
@@ -101,11 +149,113 @@ export async function listStudioCapabilities(idToken: string): Promise<{
     getMonthlyUsageCount(idToken),
   ]);
 
+  const quotaExhausted = monthlyUsed >= quota.monthlyLimit;
   const providers = ALL_IMAGE_ADAPTERS.map((adapter) =>
-    resolveAdapterCapability(adapter, quota.allowPaidProviders),
+    resolveAdapterCapability(adapter, quota.allowPaidProviders, quotaExhausted),
   );
 
   return { providers, quota, monthlyUsed };
+}
+
+export interface QuotaGateDecision {
+  allowed: boolean;
+  status?: 402 | 429 | 503;
+  error?: string;
+  quota?: StudioQuotaSettings;
+  monthlyUsed?: number;
+}
+
+/**
+ * Verificação única e fail-closed antes de QUALQUER chamada a provider IA:
+ * - Se não for possível ler studioConfig ou contar aiUsageLogs → bloqueia (503 fail-closed).
+ * - Se allowPaidProviders === false e pricingMode === 'paid_per_use' → bloqueia (402) e regista log.
+ * - Se monthlyUsed >= quota.monthlyLimit → bloqueia (429) e regista log (sem fallback pago).
+ */
+export async function enforceStudioQuotaGate(params: {
+  idToken: string;
+  providerId: ImageProviderId;
+  modelId: string;
+  phase: 'analyze' | 'edit' | 'health_check' | 'copy';
+  pricingMode: ProviderPricingMode;
+  performedByUid: string;
+  performedByEmail: string;
+  startedAt: number;
+  deps?: {
+    getQuota?: (token: string) => Promise<StudioQuotaSettings>;
+    getMonthlyUsed?: (token: string) => Promise<number>;
+    writeLog?: typeof writeAiUsageLogRest;
+  };
+}): Promise<QuotaGateDecision> {
+  const getQuota = params.deps?.getQuota ?? getStudioQuotaConfig;
+  const getMonthlyUsed = params.deps?.getMonthlyUsed ?? getMonthlyUsageCount;
+  const writeLog = params.deps?.writeLog ?? writeAiUsageLogRest;
+
+  let quota: StudioQuotaSettings;
+  let monthlyUsed: number;
+  try {
+    [quota, monthlyUsed] = await Promise.all([
+      getQuota(params.idToken),
+      getMonthlyUsed(params.idToken),
+    ]);
+  } catch (err) {
+    const msg =
+      err instanceof Error
+        ? err.message
+        : 'Quota indisponível — operação bloqueada por segurança (fail-closed).';
+    return {
+      allowed: false,
+      status: 503,
+      error: msg,
+    };
+  }
+
+  if (params.pricingMode === 'paid_per_use' && !quota.allowPaidProviders) {
+    await writeLog({
+      idToken: params.idToken,
+      providerId: params.providerId,
+      modelId: params.modelId,
+      phase: params.phase,
+      status: 'blocked_cost_control',
+      durationMs: Date.now() - params.startedAt,
+      pricingMode: params.pricingMode,
+      note: 'Bloqueado — sem plano pago (allowPaidProviders=false).',
+      errorMessage: 'Provider pago não autorizado pela proprietária.',
+      performedByUid: params.performedByUid,
+      performedByEmail: params.performedByEmail,
+    });
+    return {
+      allowed: false,
+      status: 402,
+      error: 'Bloqueado — sem plano pago. Modelos pagos por uso estão desativados.',
+      quota,
+      monthlyUsed,
+    };
+  }
+
+  if (monthlyUsed >= quota.monthlyLimit) {
+    await writeLog({
+      idToken: params.idToken,
+      providerId: params.providerId,
+      modelId: params.modelId,
+      phase: params.phase,
+      status: 'blocked_cost_control',
+      durationMs: Date.now() - params.startedAt,
+      pricingMode: params.pricingMode,
+      note: `Quota mensal esgotada (${monthlyUsed}/${quota.monthlyLimit}). Sem fallback pago.`,
+      errorMessage: 'Limite mensal de operações IA atingido.',
+      performedByUid: params.performedByUid,
+      performedByEmail: params.performedByEmail,
+    });
+    return {
+      allowed: false,
+      status: 429,
+      error: `Quota mensal gratuita esgotada (${monthlyUsed}/${quota.monthlyLimit} operações). Nenhuma chamada paga nem fallback automático foi efetuado.`,
+      quota,
+      monthlyUsed,
+    };
+  }
+
+  return { allowed: true, quota, monthlyUsed };
 }
 
 export async function writeAiUsageLogRest(params: {

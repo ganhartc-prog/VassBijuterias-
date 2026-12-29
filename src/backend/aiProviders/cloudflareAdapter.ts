@@ -5,10 +5,79 @@ import type {
   ImageProviderAdapter,
 } from './types.ts';
 
-function isCloudflareConfigured(): boolean {
+export interface CloudflareAiBinding {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
+let activeCloudflareAiBinding: CloudflareAiBinding | null = null;
+
+export function setCloudflareAiBinding(binding?: CloudflareAiBinding | null): void {
+  activeCloudflareAiBinding = binding && typeof binding.run === 'function' ? binding : null;
+}
+
+export function hasCloudflareAiBinding(): boolean {
+  return activeCloudflareAiBinding !== null;
+}
+
+function hasCloudflareRestCredentials(): boolean {
   return Boolean(
     process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim(),
   );
+}
+
+function isCloudflareConfigured(): boolean {
+  return hasCloudflareAiBinding() || hasCloudflareRestCredentials();
+}
+
+async function normalizeCloudflareAiOutputToDataUrl(result: unknown): Promise<{
+  dataUrl: string;
+  mimeType: string;
+}> {
+  if (result instanceof Uint8Array) {
+    return {
+      dataUrl: `data:image/png;base64,${Buffer.from(result).toString('base64')}`,
+      mimeType: 'image/png',
+    };
+  }
+  if (result instanceof ArrayBuffer) {
+    return {
+      dataUrl: `data:image/png;base64,${Buffer.from(new Uint8Array(result)).toString('base64')}`,
+      mimeType: 'image/png',
+    };
+  }
+  if (typeof ReadableStream !== 'undefined' && result instanceof ReadableStream) {
+    const reader = result.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return {
+      dataUrl: `data:image/png;base64,${Buffer.from(merged).toString('base64')}`,
+      mimeType: 'image/png',
+    };
+  }
+  if (result && typeof result === 'object' && 'image' in result) {
+    const imgVal = (result as { image?: unknown }).image;
+    if (typeof imgVal === 'string' && imgVal.length > 0) {
+      return {
+        dataUrl: imgVal.startsWith('data:') ? imgVal : `data:image/png;base64,${imgVal}`,
+        mimeType: 'image/png',
+      };
+    }
+  }
+  throw new Error('Cloudflare Workers AI (binding env.AI) não devolveu dados de imagem.');
 }
 
 export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
@@ -23,21 +92,13 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
     supportsMultipleReferences: false,
     maxImageSizeBytes: 4 * 1024 * 1024,
     pricingMode: 'free_tier',
-    pricingNote: 'Inclui até 10.000 Neurons gratuitos por dia no Cloudflare Workers AI Free Tier.',
+    pricingNote: 'Inclui até 10.000 Neurons gratuitos por dia no Cloudflare Workers AI Free Tier (sem fallback pago).',
     verifiedStatusNote:
-      'Aceita imagem base via img2img em Workers AI; use força baixa e valide sempre a preservação da bijuteria.',
+      'Usa o binding nativo env.AI quando disponível no Worker, com fallback REST por CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN. Valide sempre a preservação da bijuteria.',
     isConfigured: isCloudflareConfigured,
     isVerifiedModel: true,
     async editImage(req: EditImageRequest): Promise<EditImageResult> {
       const startedAt = Date.now();
-      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
-      const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
-      if (!accountId || !apiToken) {
-        throw new Error(
-          'CLOUDFLARE_ACCOUNT_ID e CLOUDFLARE_API_TOKEN não configurados no servidor.',
-        );
-      }
-
       const rawBytes = Array.from(Buffer.from(req.imageBase64, 'base64'));
       const prompt = [
         `Keep the exact original jewelry in the center intact without changing its shape, stones or color.`,
@@ -47,6 +108,37 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
         .filter(Boolean)
         .join(' ')
         .slice(0, 900);
+
+      // Preferência: binding nativo [ai] binding = "AI" no Worker (sem precisar de token REST)
+      if (activeCloudflareAiBinding) {
+        const aiResult = await activeCloudflareAiBinding.run(
+          '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          {
+            prompt,
+            image: rawBytes,
+            strength: 0.35,
+            num_steps: 20,
+          },
+        );
+        const normalized = await normalizeCloudflareAiOutputToDataUrl(aiResult);
+        return {
+          dataUrl: normalized.dataUrl,
+          mimeType: normalized.mimeType,
+          providerId: 'cloudflare',
+          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          durationMs: Date.now() - startedAt,
+          note: 'Processado via binding Cloudflare Workers AI (env.AI). Valide cuidadosamente na Fase D.',
+        };
+      }
+
+      // Fallback REST apenas por nomes de variável de ambiente do servidor
+      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+      const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+      if (!accountId || !apiToken) {
+        throw new Error(
+          'Binding env.AI indisponível e CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN não configurados no servidor.',
+        );
+      }
 
       const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/@cf/runwayml/stable-diffusion-v1-5-img2img`;
       const response = await fetch(endpoint, {
@@ -87,7 +179,7 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
             providerId: 'cloudflare',
             modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
             durationMs: Date.now() - startedAt,
-            note: 'Processado via Cloudflare Workers AI (img2img). Valide cuidadosamente na Fase D.',
+            note: 'Processado via Cloudflare Workers AI REST (img2img). Valide cuidadosamente na Fase D.',
           };
         }
         throw new Error('Cloudflare Workers AI não devolveu dados de imagem.');
@@ -101,11 +193,23 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
         providerId: 'cloudflare',
         modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
         durationMs: Date.now() - startedAt,
-        note: 'Processado via Cloudflare Workers AI (img2img). Valide cuidadosamente na Fase D.',
+        note: 'Processado via Cloudflare Workers AI REST (img2img). Valide cuidadosamente na Fase D.',
       };
     },
     async healthCheck(): Promise<HealthCheckResult> {
       const startedAt = Date.now();
+      if (hasCloudflareAiBinding()) {
+        return {
+          ok: true,
+          providerId: 'cloudflare',
+          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          configured: true,
+          statusCode: 200,
+          durationMs: Date.now() - startedAt,
+          message:
+            'Binding nativo Cloudflare Workers AI (env.AI) ligado ao Worker — sem chamada de inferência nem consumo de Neurons.',
+        };
+      }
       const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
       const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
       if (!accountId || !apiToken) {
@@ -115,7 +219,8 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
           modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
           configured: false,
           durationMs: Date.now() - startedAt,
-          message: 'CLOUDFLARE_ACCOUNT_ID ou CLOUDFLARE_API_TOKEN em falta no servidor.',
+          message:
+            'Binding env.AI ausente e CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN em falta no servidor.',
         };
       }
       try {
@@ -134,7 +239,7 @@ export const CLOUDFLARE_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
           statusCode: res.status,
           durationMs: Date.now() - startedAt,
           message: res.ok
-            ? 'Credenciais Cloudflare Workers AI válidas e catálogo acessível.'
+            ? 'Credenciais REST Cloudflare Workers AI válidas e catálogo acessível (fallback sem binding env.AI).'
             : `Cloudflare devolveu HTTP ${res.status} ao verificar Workers AI.`,
         };
       } catch (err) {

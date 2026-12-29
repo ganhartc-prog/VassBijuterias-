@@ -6,17 +6,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import cloudflareWorker from './src/worker.ts';
+import cloudflareWorker, { resetWorkerRateLimitsForTests } from './src/worker.ts';
 import {
   aggregateAndValidateCheckoutPayload,
   createVassApp,
   isValidEntityId,
 } from './server.ts';
 import { resolveAllowedCorsOrigin } from './src/backend/vassApiCore.ts';
-import { parseValidatedImageDataUrl } from './src/backend/aiProviders/registry.ts';
+import {
+  CLOUDFLARE_IMAGE_ADAPTERS,
+  hasCloudflareAiBinding,
+  setCloudflareAiBinding,
+} from './src/backend/aiProviders/cloudflareAdapter.ts';
+import {
+  countMonthlyUsageFromLogs,
+  enforceStudioQuotaGate,
+  parseValidatedImageDataUrl,
+} from './src/backend/aiProviders/registry.ts';
 import {
   buildCombinedEditPrompt,
   redactSensitiveErrorMessage,
+  resolveAdapterCapability,
   sanitizeProductAnalysis,
 } from './src/backend/aiProviders/types.ts';
 import {
@@ -31,12 +41,19 @@ import {
   REAL_EARRING_MODELS,
   REAL_EARRING_PHOTOS,
 } from './src/config/realProductCatalog.ts';
+import {
+  VASS_STUDIO_PHOTO_ASSETS,
+  buildVassStudioSeedProducts,
+} from './src/config/vassStudioAssets.ts';
 import { parseAppPathname } from './src/router/routes.ts';
 import {
+  PRICE_PENDING_LABEL,
   buildWhatsAppContactUrl,
   buildWhatsAppOrderUrl,
   buildWhatsAppProofUrl,
   formatKz,
+  formatProductPriceLabel,
+  isPricePending,
   isSafeMediaUrl,
 } from './src/utils/formatters.ts';
 import {
@@ -652,6 +669,318 @@ async function runSecurityAuditTests(): Promise<void> {
       assert.equal(model.commercialStatusLabel, 'Pendente para confirmação da proprietária');
       assert.equal(model.supportedCompositions.length, 5);
     }
+
+    // 9. Endurecimento Marketing Studio IA (preço pendente, biblioteca estúdio, quota 60 fail-closed, pagos bloqueados, Workers AI, rate limit no Worker)
+    // 9a. Preço sob confirmação (nunca emitir "0 Kz" quando pendente ou não confirmado)
+    assert.equal(isPricePending({ priceAoa: 0, ownerConfirmed: false }), true);
+    assert.equal(formatProductPriceLabel({ priceAoa: 0, ownerConfirmed: false }), PRICE_PENDING_LABEL);
+    assert.equal(isPricePending({ priceAoa: 5000, ownerConfirmed: false }), true);
+    assert.equal(formatProductPriceLabel({ priceAoa: 5000, ownerConfirmed: false }), PRICE_PENDING_LABEL);
+    assert.ok(!/0\s*kz/i.test(formatProductPriceLabel({ priceAoa: 0, ownerConfirmed: false })));
+    assert.ok(!/0\s*kz/i.test(formatProductPriceLabel({ priceAoa: 5000, ownerConfirmed: false })));
+    assert.equal(isPricePending({ priceAoa: 5000, ownerConfirmed: true }), false);
+
+    // 9b. Biblioteca de Estúdio VASS (8 URLs únicos VASS-001..007, VASS-004 com 2 ângulos, seed sem preços/stock inventados)
+    assert.equal(VASS_STUDIO_PHOTO_ASSETS.length, 8);
+    assert.equal(new Set(VASS_STUDIO_PHOTO_ASSETS.map((a) => a.url)).size, 8);
+    const vass004Assets = VASS_STUDIO_PHOTO_ASSETS.filter((a) => a.code === 'VASS-004');
+    assert.equal(vass004Assets.length, 2);
+    const studioSeedProducts = buildVassStudioSeedProducts();
+    assert.equal(studioSeedProducts.length, 7);
+    for (const p of studioSeedProducts) {
+      assert.equal(p.priceAoa, 0);
+      assert.equal(p.stock, 0);
+      assert.equal(p.active, false);
+      assert.equal(p.ownerConfirmed, false);
+    }
+
+    // 9c. Contagem mensal UTC de aiUsageLogs (exclui blocked_cost_control e health_check local, inclui chamada real)
+    const refNow = new Date('2026-12-29T12:00:00.000Z');
+    const counted = countMonthlyUsageFromLogs(
+      [
+        { phase: 'analyze', status: 'success', createdAt: '2026-12-01T00:00:00.000Z' },
+        { phase: 'edit', status: 'success', createdAt: '2026-12-10T10:00:00.000Z' },
+        { phase: 'copy', status: 'error', createdAt: '2026-12-15T10:00:00.000Z' },
+        {
+          phase: 'health_check',
+          status: 'success',
+          note: 'Chamada REST ao provider validada',
+          createdAt: '2026-12-20T10:00:00.000Z',
+        },
+        {
+          phase: 'health_check',
+          status: 'success',
+          note: 'Binding nativo ligado — sem chamada de inferência nem consumo de Neurons.',
+          createdAt: '2026-12-20T11:00:00.000Z',
+        },
+        {
+          phase: 'health_check',
+          status: 'error',
+          note: 'Chave não configurada no servidor.',
+          createdAt: '2026-12-20T12:00:00.000Z',
+        },
+        { phase: 'edit', status: 'blocked_cost_control', createdAt: '2026-12-21T12:00:00.000Z' },
+        { phase: 'analyze', status: 'success', createdAt: '2026-11-30T23:59:59.000Z' },
+      ],
+      refNow,
+    );
+    assert.equal(counted, 4);
+
+    // 9d. enforceStudioQuotaGate fail-closed (503), pagos bloqueados (402) e quota 60/60 (429) com log blocked_cost_control
+    const recordedLogs: Array<Record<string, unknown>> = [];
+    const mockWriteLog = async (entry: Record<string, unknown>) => {
+      recordedLogs.push(entry);
+    };
+
+    const failClosedQuota = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'copy',
+      pricingMode: 'free_quota_limited',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => {
+          throw new Error('Firestore indisponível');
+        },
+        getMonthlyUsed: async () => 0,
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(failClosedQuota.allowed, false);
+    assert.equal(failClosedQuota.status, 503);
+
+    const failClosedCount = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'analyze',
+      pricingMode: 'free_quota_limited',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({
+          monthlyLimit: 60,
+          allowPaidProviders: false,
+          maxImageUploadMb: 4,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        }),
+        getMonthlyUsed: async () => {
+          throw new Error('Falha de paginação');
+        },
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(failClosedCount.allowed, false);
+    assert.equal(failClosedCount.status, 503);
+
+    const paidBlocked = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'apimix',
+      modelId: 'flux-2-klein-9b',
+      phase: 'edit',
+      pricingMode: 'paid_per_use',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({
+          monthlyLimit: 60,
+          allowPaidProviders: false,
+          maxImageUploadMb: 4,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        }),
+        getMonthlyUsed: async () => 5,
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(paidBlocked.allowed, false);
+    assert.equal(paidBlocked.status, 402);
+    assert.equal(recordedLogs.at(-1)?.status, 'blocked_cost_control');
+
+    const quotaExhaustedDecision = await enforceStudioQuotaGate({
+      idToken: 'fake-token',
+      providerId: 'cloudflare',
+      modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+      phase: 'edit',
+      pricingMode: 'free_tier',
+      performedByUid: 'admin-1',
+      performedByEmail: 'rotaao.inc@gmail.com',
+      startedAt: Date.now(),
+      deps: {
+        getQuota: async () => ({
+          monthlyLimit: 60,
+          allowPaidProviders: false,
+          maxImageUploadMb: 4,
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        }),
+        getMonthlyUsed: async () => 60,
+        writeLog: mockWriteLog as never,
+      },
+    });
+    assert.equal(quotaExhaustedDecision.allowed, false);
+    assert.equal(quotaExhaustedDecision.status, 429);
+    assert.equal(recordedLogs.at(-1)?.status, 'blocked_cost_control');
+
+    // 9e. resolveAdapterCapability: paid_locked antes de missing_key e quota_exhausted quando 60/60
+    const paidUnconfiguredCap = resolveAdapterCapability(
+      {
+        providerId: 'apimix',
+        providerLabel: 'Apimix',
+        modelId: 'flux-2-klein-9b',
+        modelLabel: 'FLUX.2-klein-9B',
+        supportsImageInput: true,
+        supportsImageEditing: true,
+        supportsMask: false,
+        supportsMultipleReferences: false,
+        maxImageSizeBytes: 4 * 1024 * 1024,
+        pricingMode: 'paid_per_use',
+        pricingNote: 'Pago por uso',
+        verifiedStatusNote: 'Teste',
+        isConfigured: () => false,
+        isVerifiedModel: true,
+        editImage: async () => {
+          throw new Error('not called');
+        },
+        healthCheck: async () => ({
+          ok: false,
+          providerId: 'apimix',
+          modelId: 'flux-2-klein-9b',
+          configured: false,
+          durationMs: 0,
+          message: 'locked',
+        }),
+      },
+      false,
+      false,
+    );
+    assert.equal(paidUnconfiguredCap.availability, 'paid_locked');
+    assert.match(paidUnconfiguredCap.pricingNote, /Bloqueado — sem plano pago/);
+
+    const freeQuotaExhaustedCap = resolveAdapterCapability(
+      {
+        providerId: 'cloudflare',
+        providerLabel: 'Cloudflare',
+        modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+        modelLabel: 'SD 1.5',
+        supportsImageInput: true,
+        supportsImageEditing: true,
+        supportsMask: false,
+        supportsMultipleReferences: false,
+        maxImageSizeBytes: 4 * 1024 * 1024,
+        pricingMode: 'free_tier',
+        pricingNote: 'Grátis',
+        verifiedStatusNote: 'Teste',
+        isConfigured: () => true,
+        isVerifiedModel: true,
+        editImage: async () => {
+          throw new Error('not called');
+        },
+        healthCheck: async () => ({
+          ok: true,
+          providerId: 'cloudflare',
+          modelId: '@cf/runwayml/stable-diffusion-v1-5-img2img',
+          configured: true,
+          durationMs: 0,
+          message: 'ok',
+        }),
+      },
+      false,
+      true,
+    );
+    assert.equal(freeQuotaExhaustedCap.availability, 'quota_exhausted');
+
+    // 9f. Cloudflare Workers AI binding (env.AI) + fallback limpo
+    const sd15Adapter = CLOUDFLARE_IMAGE_ADAPTERS.find(
+      (a) => a.modelId === '@cf/runwayml/stable-diffusion-v1-5-img2img',
+    );
+    assert.ok(sd15Adapter);
+    const prevCfAcct = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const prevCfTok = process.env.CLOUDFLARE_API_TOKEN;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    let aiRunCalls = 0;
+    try {
+      setCloudflareAiBinding({
+        async run(model) {
+          aiRunCalls += 1;
+          assert.equal(model, '@cf/runwayml/stable-diffusion-v1-5-img2img');
+          return new Uint8Array(validPngBuffer);
+        },
+      });
+      assert.equal(hasCloudflareAiBinding(), true);
+      assert.equal(sd15Adapter.isConfigured(), true);
+      const hc = await sd15Adapter.healthCheck();
+      assert.equal(hc.ok, true);
+      assert.equal(aiRunCalls, 0, 'healthCheck do binding env.AI não deve invocar run()');
+      const edited = await sd15Adapter.editImage({
+        imageBase64: validPngBuffer.toString('base64'),
+        mimeType: 'image/png',
+        sceneName: 'Champagne',
+        sceneHint: 'Luz quente',
+        artisticDirection: 'Editorial minimalista',
+      });
+      assert.equal(aiRunCalls, 1);
+      assert.match(edited.dataUrl, /^data:image\/png;base64,/);
+
+      setCloudflareAiBinding(null);
+      assert.equal(hasCloudflareAiBinding(), false);
+      assert.equal(sd15Adapter.isConfigured(), false);
+    } finally {
+      setCloudflareAiBinding(null);
+      if (prevCfAcct !== undefined) process.env.CLOUDFLARE_ACCOUNT_ID = prevCfAcct;
+      if (prevCfTok !== undefined) process.env.CLOUDFLARE_API_TOKEN = prevCfTok;
+    }
+
+    // 9g. Worker rate limiter (por isolate): 60 chamadas passam até auth (401), a 61.ª devolve 429 com Retry-After
+    resetWorkerRateLimitsForTests();
+    const rateLimitIp = '203.0.113.77';
+    for (let i = 0; i < 60; i++) {
+      const res = await cloudflareWorker.fetch(
+        new Request(`${sampleStoreOrigin}/api/marketing/generate-copy`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': rateLimitIp,
+          },
+          body: JSON.stringify({ productName: 'Brincos Teste' }),
+        }),
+        { ASSETS: mockAssetsBinding },
+      );
+      assert.equal(res.status, 401);
+    }
+    const rl61 = await cloudflareWorker.fetch(
+      new Request(`${sampleStoreOrigin}/api/marketing/generate-copy`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': rateLimitIp,
+        },
+        body: JSON.stringify({ productName: 'Brincos Teste' }),
+      }),
+      { ASSETS: mockAssetsBinding },
+    );
+    assert.equal(rl61.status, 429);
+    assert.ok(rl61.headers.get('retry-after'));
+    resetWorkerRateLimitsForTests();
+
+    // 9h. Verificações estáticas: [ai] binding em wrangler.toml e paginação completa em firestoreRest.ts / registry.ts
+    assert.match(wranglerToml, /^\[ai\]$/m);
+    assert.match(wranglerToml, /^binding\s*=\s*"AI"$/m);
+    const firestoreRestSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/backend/firestoreRest.ts'),
+      'utf-8',
+    );
+    assert.match(firestoreRestSrc, /listAllFirestoreCollectionRest/);
+    assert.match(firestoreRestSrc, /nextPageToken/);
+    const registrySrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/backend/aiProviders/registry.ts'),
+      'utf-8',
+    );
+    assert.ok(!/pageSize:\s*'50'/.test(registrySrc), 'getMonthlyUsageCount não pode truncar em 50 registos');
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

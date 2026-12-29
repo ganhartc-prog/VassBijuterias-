@@ -47,6 +47,7 @@ export type ProviderAvailability =
   | 'ready'
   | 'missing_key'
   | 'paid_locked'
+  | 'quota_exhausted'
   | 'unsupported_editing'
   | 'unverified_model';
 

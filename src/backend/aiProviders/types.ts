@@ -143,6 +143,7 @@ export function buildCombinedEditPrompt(req: EditImageRequest): string {
 export function resolveAdapterCapability(
   adapter: ImageProviderAdapter,
   allowPaidProviders: boolean,
+  monthlyQuotaExhausted = false,
 ): ImageProviderCapability {
   const envConfigured = adapter.isConfigured();
   let availability: ProviderAvailability = 'ready';
@@ -151,10 +152,12 @@ export function resolveAdapterCapability(
     availability = 'unverified_model';
   } else if (!adapter.supportsImageEditing) {
     availability = 'unsupported_editing';
-  } else if (!envConfigured) {
-    availability = 'missing_key';
   } else if (adapter.pricingMode === 'paid_per_use' && !allowPaidProviders) {
     availability = 'paid_locked';
+  } else if (!envConfigured) {
+    availability = 'missing_key';
+  } else if (monthlyQuotaExhausted) {
+    availability = 'quota_exhausted';
   }
 
   return {
@@ -168,7 +171,10 @@ export function resolveAdapterCapability(
     supportsMultipleReferences: adapter.supportsMultipleReferences,
     maxImageSizeBytes: adapter.maxImageSizeBytes,
     pricingMode: adapter.pricingMode,
-    pricingNote: adapter.pricingNote,
+    pricingNote:
+      adapter.pricingMode === 'paid_per_use' && !allowPaidProviders
+        ? 'Bloqueado — sem plano pago. Ative apenas se houver autorização explícita.'
+        : adapter.pricingNote,
     availability,
     envConfigured,
     verifiedStatusNote: adapter.verifiedStatusNote,

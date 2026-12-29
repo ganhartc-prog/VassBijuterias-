@@ -1,10 +1,11 @@
+import { hasCloudflareAiBinding } from './aiProviders/cloudflareAdapter.ts';
 import { analyzeJewelryWithGemini } from './aiProviders/geminiAdapter.ts';
 import {
+  enforceStudioQuotaGate,
   findAdapter,
-  getMonthlyUsageCount,
-  getStudioQuotaConfig,
   listStudioCapabilities,
   parseValidatedImageDataUrl,
+  StudioQuotaUnavailableError,
   writeAiUsageLogRest,
 } from './aiProviders/registry.ts';
 import {
@@ -1141,7 +1142,11 @@ export async function handleAdminOrdersTransition(
   }
 }
 
-export async function handleMarketingGenerateCopy(rawBody: unknown): Promise<ApiActionResult> {
+export async function handleMarketingGenerateCopy(
+  user: VerifiedUser,
+  rawBody: unknown,
+): Promise<ApiActionResult> {
+  const startedAt = Date.now();
   try {
     const { productName, categoryName, priceAoaFormatted, tone } = (
       rawBody && typeof rawBody === 'object' ? rawBody : {}
@@ -1158,22 +1163,73 @@ export async function handleMarketingGenerateCopy(rawBody: unknown): Promise<Api
     ) {
       return { status: 400, data: { error: 'Dados do produto incompletos.' } };
     }
+
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'copy',
+      pricingMode: 'free_quota_limited',
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed) {
+      return { status: gate.status ?? 429, data: { error: gate.error } };
+    }
+
+    const safePrice =
+      !priceAoaFormatted.trim() || /^0(?:[.,]0+)?\s*(?:kz|aoa)?$/i.test(priceAoaFormatted.trim())
+        ? 'Preço sob confirmação'
+        : priceAoaFormatted.slice(0, 40);
+
     const copy = await generateBoutiqueMarketingCopy({
       productName: productName.slice(0, 100),
       categoryName: categoryName.slice(0, 60),
-      priceAoaFormatted: priceAoaFormatted.slice(0, 40),
+      priceAoaFormatted: safePrice,
       tone: typeof tone === 'string' ? tone.slice(0, 80) : 'Editorial luxuoso',
     });
+
+    await writeAiUsageLogRest({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'copy',
+      status: 'success',
+      durationMs: Date.now() - startedAt,
+      pricingMode: 'free_quota_limited',
+      note: `Copy gerada para "${productName.slice(0, 60)}" (${safePrice}).`,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+    });
+
     return { status: 200, data: copy };
   } catch (error) {
     const message = redactSensitiveErrorMessage(
       error instanceof Error ? error.message : 'Falha ao gerar texto editorial.',
     );
+    await writeAiUsageLogRest({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'copy',
+      status: 'error',
+      durationMs: Date.now() - startedAt,
+      pricingMode: 'free_quota_limited',
+      note: 'Erro ao gerar copy (/api/marketing/generate-copy).',
+      errorMessage: message,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+    });
     return { status: 502, data: { error: message } };
   }
 }
 
-export async function handleMarketingGenerateImage(rawBody: unknown): Promise<ApiActionResult> {
+export async function handleMarketingGenerateImage(
+  user: VerifiedUser,
+  rawBody: unknown,
+): Promise<ApiActionResult> {
+  const startedAt = Date.now();
   try {
     const { productName, categoryName, format, customPrompt } = (
       rawBody && typeof rawBody === 'object' ? rawBody : {}
@@ -1186,6 +1242,21 @@ export async function handleMarketingGenerateImage(rawBody: unknown): Promise<Ap
     if (typeof productName !== 'string' || typeof categoryName !== 'string') {
       return { status: 400, data: { error: 'Dados do produto inválidos.' } };
     }
+
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-3.1-flash-lite-image',
+      phase: 'edit',
+      pricingMode: 'free_quota_limited',
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed) {
+      return { status: gate.status ?? 429, data: { error: gate.error } };
+    }
+
     const allowedFormats = new Set(['square_1080', 'story_1080_1920', 'landscape_1200_628']);
     const validFormat =
       typeof format === 'string' && allowedFormats.has(format)
@@ -1198,11 +1269,38 @@ export async function handleMarketingGenerateImage(rawBody: unknown): Promise<Ap
       format: validFormat,
       customPrompt: typeof customPrompt === 'string' ? customPrompt.slice(0, 260) : undefined,
     });
+
+    await writeAiUsageLogRest({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-3.1-flash-lite-image',
+      phase: 'edit',
+      status: 'success',
+      durationMs: Date.now() - startedAt,
+      pricingMode: 'free_quota_limited',
+      note: `Imagem legado gerada (/api/marketing/generate-image) formato ${validFormat}.`,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+    });
+
     return { status: 200, data: result };
   } catch (error) {
     const message = redactSensitiveErrorMessage(
       error instanceof Error ? error.message : 'Falha ao gerar imagem com Gemini.',
     );
+    await writeAiUsageLogRest({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-3.1-flash-lite-image',
+      phase: 'edit',
+      status: 'error',
+      durationMs: Date.now() - startedAt,
+      pricingMode: 'free_quota_limited',
+      note: 'Erro em /api/marketing/generate-image.',
+      errorMessage: message,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+    });
     const status =
       message.includes('PERMISSION_DENIED') || message.includes('RESOURCE_EXHAUSTED')
         ? 402
@@ -1218,7 +1316,8 @@ export async function handleStudioProviders(user: VerifiedUser): Promise<ApiActi
   } catch (error) {
     const msg =
       error instanceof Error ? error.message : 'Erro ao listar providers do estúdio.';
-    return { status: 500, data: { error: msg } };
+    const status = error instanceof StudioQuotaUnavailableError ? 503 : 500;
+    return { status, data: { error: msg } };
   }
 }
 
@@ -1226,6 +1325,7 @@ export async function handleStudioProvidersHealth(
   user: VerifiedUser,
   rawBody: unknown,
 ): Promise<ApiActionResult> {
+  const startedAt = Date.now();
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as {
     providerId?: unknown;
     modelId?: unknown;
@@ -1236,6 +1336,41 @@ export async function handleStudioProvidersHealth(
   const adapter = findAdapter(providerId, modelId);
   if (!adapter) {
     return { status: 404, data: { error: 'Provider ou modelo não encontrado no registo.' } };
+  }
+
+  const willCallExternalProvider =
+    adapter.isVerifiedModel &&
+    adapter.isConfigured() &&
+    !(adapter.providerId === 'cloudflare' && hasCloudflareAiBinding());
+
+  if (willCallExternalProvider) {
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      phase: 'health_check',
+      pricingMode: adapter.pricingMode,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed) {
+      return { status: gate.status ?? 429, data: { error: gate.error } };
+    }
+  } else if (adapter.pricingMode === 'paid_per_use') {
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      phase: 'health_check',
+      pricingMode: adapter.pricingMode,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed) {
+      return { status: gate.status ?? 402, data: { error: gate.error } };
+    }
   }
 
   const health = await adapter.healthCheck();
@@ -1274,36 +1409,26 @@ export async function handleStudioAnalyze(
   const productNameHint = sanitize(body.productNameHint || '', 100);
 
   try {
-    const [quota, monthlyUsed] = await Promise.all([
-      getStudioQuotaConfig(user.idToken),
-      getMonthlyUsageCount(user.idToken),
-    ]);
-
-    if (monthlyUsed >= quota.monthlyLimit) {
-      await writeAiUsageLogRest({
-        idToken: user.idToken,
-        providerId: 'gemini',
-        modelId: 'gemini-4-hydrogen',
-        phase: 'analyze',
-        status: 'blocked_cost_control',
-        durationMs: Date.now() - startedAt,
-        pricingMode: 'free_tier',
-        note: `Limite mensal atingido (${monthlyUsed}/${quota.monthlyLimit}).`,
-        errorMessage: 'Limite mensal de operações IA atingido.',
-        performedByUid: user.uid,
-        performedByEmail: user.email,
-      });
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: 'gemini',
+      modelId: 'gemini-4-hydrogen',
+      phase: 'analyze',
+      pricingMode: 'free_quota_limited',
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed || !gate.quota) {
       return {
-        status: 429,
-        data: {
-          error: `Limite mensal do estúdio atingido (${monthlyUsed}/${quota.monthlyLimit} operações). Ajuste o limite nas configurações de controlo de custos se necessário.`,
-        },
+        status: gate.status ?? 429,
+        data: { error: gate.error ?? 'Quota mensal indisponível ou esgotada.' },
       };
     }
 
     const parsed = parseValidatedImageDataUrl(
       imageDataUrl,
-      quota.maxImageUploadMb * 1024 * 1024,
+      gate.quota.maxImageUploadMb * 1024 * 1024,
     );
 
     const result = await analyzeJewelryWithGemini({
@@ -1321,7 +1446,7 @@ export async function handleStudioAnalyze(
       phase: 'analyze',
       status: 'success',
       durationMs: result.durationMs,
-      pricingMode: 'free_tier',
+      pricingMode: 'free_quota_limited',
       note: `Fase A/B concluída (${result.analysis.jewelryType}) para cenário ${sceneName}.`,
       performedByUid: user.uid,
       performedByEmail: user.email,
@@ -1339,7 +1464,7 @@ export async function handleStudioAnalyze(
       phase: 'analyze',
       status: 'error',
       durationMs: Date.now() - startedAt,
-      pricingMode: 'free_tier',
+      pricingMode: 'free_quota_limited',
       note: 'Falha na Fase A/B de análise visual.',
       errorMessage: msg,
       performedByUid: user.uid,
@@ -1381,34 +1506,28 @@ export async function handleStudioEdit(
   }
 
   try {
-    const [quota, monthlyUsed] = await Promise.all([
-      getStudioQuotaConfig(user.idToken),
-      getMonthlyUsageCount(user.idToken),
-    ]);
-
-    const capability = resolveAdapterCapability(adapter, quota.allowPaidProviders);
-
-    if (monthlyUsed >= quota.monthlyLimit) {
-      await writeAiUsageLogRest({
-        idToken: user.idToken,
-        providerId: adapter.providerId,
-        modelId: adapter.modelId,
-        phase: 'edit',
-        status: 'blocked_cost_control',
-        durationMs: Date.now() - startedAt,
-        pricingMode: adapter.pricingMode,
-        note: `Edição bloqueada por limite mensal (${monthlyUsed}/${quota.monthlyLimit}).`,
-        errorMessage: 'Limite mensal atingido.',
-        performedByUid: user.uid,
-        performedByEmail: user.email,
-      });
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      phase: 'edit',
+      pricingMode: adapter.pricingMode,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed || !gate.quota) {
       return {
-        status: 429,
-        data: {
-          error: `Limite mensal atingido (${monthlyUsed}/${quota.monthlyLimit}). Nenhuma chamada paga automática foi efetuada.`,
-        },
+        status: gate.status ?? 429,
+        data: { error: gate.error ?? 'Quota mensal indisponível ou esgotada.' },
       };
     }
+
+    const capability = resolveAdapterCapability(
+      adapter,
+      gate.quota.allowPaidProviders,
+      (gate.monthlyUsed ?? 0) >= gate.quota.monthlyLimit,
+    );
 
     if (capability.availability === 'unverified_model') {
       return {
@@ -1429,23 +1548,19 @@ export async function handleStudioEdit(
     }
 
     if (capability.availability === 'paid_locked') {
-      await writeAiUsageLogRest({
-        idToken: user.idToken,
-        providerId: adapter.providerId,
-        modelId: adapter.modelId,
-        phase: 'edit',
-        status: 'blocked_cost_control',
-        durationMs: Date.now() - startedAt,
-        pricingMode: adapter.pricingMode,
-        note: 'Edição paga bloqueada porque allowPaidProviders está desativado.',
-        errorMessage: 'Provider pago não autorizado pela proprietária.',
-        performedByUid: user.uid,
-        performedByEmail: user.email,
-      });
       return {
         status: 402,
         data: {
-          error: `${adapter.modelLabel} requer utilização paga. Ative explicitamente "Autorizar providers pagos" nas definições de controlo de custos antes de executar.`,
+          error: `${adapter.modelLabel}: Bloqueado — sem plano pago. Nenhuma chamada paga foi efetuada.`,
+        },
+      };
+    }
+
+    if (capability.availability === 'quota_exhausted') {
+      return {
+        status: 429,
+        data: {
+          error: `Quota mensal gratuita esgotada (${gate.monthlyUsed ?? gate.quota.monthlyLimit}/${gate.quota.monthlyLimit}). Sem fallback pago.`,
         },
       };
     }
@@ -1454,14 +1569,14 @@ export async function handleStudioEdit(
       return {
         status: 400,
         data: {
-          error: `Chave de API não configurada no servidor para ${adapter.providerLabel}.`,
+          error: `Chave de API / binding não configurado no servidor para ${adapter.providerLabel}.`,
         },
       };
     }
 
     const parsed = parseValidatedImageDataUrl(
       imageDataUrl,
-      Math.min(adapter.maxImageSizeBytes, quota.maxImageUploadMb * 1024 * 1024),
+      Math.min(adapter.maxImageSizeBytes, gate.quota.maxImageUploadMb * 1024 * 1024),
     );
 
     const safeAnalysis = sanitizeProductAnalysis(body.analysis);

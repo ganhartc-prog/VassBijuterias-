@@ -240,7 +240,8 @@ export async function createVassApp(options?: {
     '/api/marketing/generate-copy',
     requireAdminAuth,
     async (req: Request, res: Response) => {
-      const out = await handleMarketingGenerateCopy(req.body);
+      const user = res.locals.verifiedUser as VerifiedUser;
+      const out = await handleMarketingGenerateCopy(user, req.body);
       res.status(out.status).json(out.data);
     },
   );
@@ -249,7 +250,8 @@ export async function createVassApp(options?: {
     '/api/marketing/generate-image',
     requireAdminAuth,
     async (req: Request, res: Response) => {
-      const out = await handleMarketingGenerateImage(req.body);
+      const user = res.locals.verifiedUser as VerifiedUser;
+      const out = await handleMarketingGenerateImage(user, req.body);
       res.status(out.status).json(out.data);
     },
   );

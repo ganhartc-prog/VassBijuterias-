@@ -45,7 +45,12 @@ export async function generateBoutiqueMarketingCopy(params: {
   const ai = getGeminiClient();
   const cleanName = sanitizePromptInput(params.productName, 100);
   const cleanCategory = sanitizePromptInput(params.categoryName, 60);
-  const cleanPrice = sanitizePromptInput(params.priceAoaFormatted, 40);
+  const rawPrice = sanitizePromptInput(params.priceAoaFormatted, 40);
+  const normalizedZeroPrice =
+    !rawPrice ||
+    /^0(?:[.,]0+)?\s*(?:kz|aoa)?$/i.test(rawPrice) ||
+    /sob\s+confirma/i.test(rawPrice);
+  const cleanPrice = normalizedZeroPrice ? 'Preço sob confirmação' : rawPrice;
   const cleanTone = sanitizePromptInput(params.tone, 80) || 'Editorial luxuoso';
 
   const prompt = [
@@ -60,7 +65,7 @@ export async function generateBoutiqueMarketingCopy(params: {
     `1) headline: título curto e marcante (máx 65 caracteres) para o cartaz visual.`,
     `2) caption: legenda envolvente para Instagram/WhatsApp (máx 280 caracteres) mencionando disponibilidade em Caála/Huambo e pagamento via Multicaixa Express ou dinheiro físico.`,
     `3) cta: chamada à ação curta (máx 35 caracteres).`,
-    `Não inventes descontos nem menções a plataformas externas.`,
+    `Nunca inventes preços, nunca escrevas "0 Kz" (se o preço for "Preço sob confirmação", refere apenas "preço sob confirmação via WhatsApp"), e não inventes descontos, promoções, testemunhos, prazos de entrega nem menções a plataformas externas.`,
   ].join('\n');
 
   const response = await withMarketingTimeout(

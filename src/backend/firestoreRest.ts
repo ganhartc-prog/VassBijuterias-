@@ -192,6 +192,51 @@ export async function listFirestoreCollectionRest(
   return res.documents ?? [];
 }
 
+/**
+ * Percorre todas as páginas de uma coleção Firestore via nextPageToken.
+ * Se maxPages for ultrapassado, lança erro (fail-closed) em vez de truncar silenciosamente.
+ */
+export async function listAllFirestoreCollectionRest(
+  collectionRelPath: string,
+  idToken: string,
+  options?: {
+    pageSize?: number;
+    maxPages?: number;
+    transaction?: string;
+  },
+): Promise<FirestoreDocument[]> {
+  const { apiBase } = getFirestoreDbBase();
+  const pageSize = Math.max(1, Math.min(300, Math.round(options?.pageSize ?? 300)));
+  const maxPages = Math.max(1, Math.min(200, Math.round(options?.maxPages ?? 50)));
+  const allDocs: FirestoreDocument[] = [];
+  let pageToken: string | undefined;
+
+  for (let page = 0; page < maxPages; page++) {
+    const params = new URLSearchParams({ pageSize: String(pageSize) });
+    if (options?.transaction) params.set('transaction', options.transaction);
+    if (pageToken) params.set('pageToken', pageToken);
+
+    const url = `${apiBase}/documents/${collectionRelPath}?${params.toString()}`;
+    const res = await firestoreRequest<{
+      documents?: FirestoreDocument[];
+      nextPageToken?: string;
+    }>(url, idToken, { method: 'GET' });
+
+    if (res.documents?.length) {
+      allDocs.push(...res.documents);
+    }
+
+    if (!res.nextPageToken) {
+      return allDocs;
+    }
+    pageToken = res.nextPageToken;
+  }
+
+  throw new Error(
+    `Contagem incompleta em ${collectionRelPath}: excedido o limite de ${maxPages} páginas (fail-closed).`,
+  );
+}
+
 export async function beginFirestoreTransaction(idToken: string): Promise<string> {
   const { apiBase } = getFirestoreDbBase();
   const res = await firestoreRequest<{ transaction: string }>(

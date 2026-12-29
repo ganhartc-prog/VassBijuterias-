@@ -1,6 +1,6 @@
 import { BRAND_INFO, STUDIO_EXPORT_FORMATS, STUDIO_SCENES } from '../config/brand';
 import type { CampaignFormat, Product, StudioSceneOption } from '../types';
-import { formatKz } from './formatters';
+import { formatProductPriceLabel, isPricePending } from './formatters';
 
 export interface StudioPosterConfig {
   format: CampaignFormat;
@@ -185,13 +185,14 @@ export function renderStudioPosterCanvas(
         ctx.fillText(ln, centerX, textStartY + idx * lineHeight);
       });
 
-      // Product Name & Price in Kz (real app data)
+      // Product Name & Price in Kz (real app data — never renders 0 Kz)
       const infoY = textStartY + Math.min(lines.length, 3) * lineHeight + 28;
       if (config.product) {
         ctx.fillStyle = dark ? '#EBD5C1' : '#50382D';
         ctx.font = `italic ${isStory ? 34 : 29}px "Cormorant Garamond", Georgia, serif`;
-        const subtitle = config.includePrice
-          ? `${config.product.name} · ${formatKz(config.product.priceAoa)}`
+        const canShowPrice = config.includePrice && !isPricePending(config.product);
+        const subtitle = canShowPrice
+          ? `${config.product.name} · ${formatProductPriceLabel(config.product)}`
           : config.product.name;
         ctx.fillText(subtitle.slice(0, 56), centerX, infoY);
       }

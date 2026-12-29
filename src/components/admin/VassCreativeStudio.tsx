@@ -43,7 +43,10 @@ import {
   requestMarketingCopy,
   runProviderHealthCheckAdmin,
 } from '../../services/marketingApiService';
-import { WHATSAPP_NEW_PHOTOS_NOTICE } from '../../config/vassStudioAssets';
+import {
+  VASS_STUDIO_PHOTO_ASSETS,
+  WHATSAPP_NEW_PHOTOS_NOTICE,
+} from '../../config/vassStudioAssets';
 import type {
   AiProductAnalysis,
   AiUsageLog,
@@ -54,7 +57,13 @@ import type {
   StorageProvider,
   StudioQuotaSettings,
 } from '../../types';
-import { buildWhatsAppContactUrl, formatFirestoreTimestamp, formatKz } from '../../utils/formatters';
+import {
+  buildWhatsAppContactUrl,
+  formatFirestoreTimestamp,
+  formatProductPriceLabel,
+  isPricePending,
+  PRICE_PENDING_LABEL,
+} from '../../utils/formatters';
 import { REAL_EARRING_MODELS } from '../../config/realProductCatalog';
 import { getExportFormatMeta, renderStudioPosterCanvas } from '../../utils/studioCanvas';
 
@@ -105,8 +114,13 @@ function getAvailabilityBadge(cap: ImageProviderCapability): {
       };
     case 'paid_locked':
       return {
-        label: 'Pago (Bloqueado)',
+        label: 'Bloqueado — sem plano pago',
         toneClass: 'text-[#8B5A12] bg-[#FFF8EB] border-[#E5BD70]',
+      };
+    case 'quota_exhausted':
+      return {
+        label: 'Quota mensal esgotada',
+        toneClass: 'text-[#7B3B2D] bg-[#FDF1EE] border-[#E8BEB4]',
       };
     case 'missing_key':
       return {
@@ -199,12 +213,13 @@ export function VassCreativeStudio({
     'Peça selecionada da boutique VASS-ACESSÓRIOS em Caála, Huambo. Encomende com entrega combinada via Multicaixa Express ou dinheiro físico.',
   );
   const [tone, setTone] = useState('Editorial de luxo acessível e acolhedor');
-  const [includePrice, setIncludePrice] = useState(true);
+  const [includePrice, setIncludePrice] = useState(false);
   const [darkAccentFrame, setDarkAccentFrame] = useState(false);
   const [generatingCopy, setGeneratingCopy] = useState(false);
   const [savingCampaign, setSavingCampaign] = useState(false);
   const [associatingProduct, setAssociatingProduct] = useState(false);
   const [savedCampaigns, setSavedCampaigns] = useState<MarketingCampaign[]>([]);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
 
   const selectedScene = useMemo(
     () => STUDIO_SCENES.find((s) => s.id === selectedSceneId) ?? STUDIO_SCENES[0],
@@ -212,20 +227,51 @@ export function VassCreativeStudio({
   );
 
   const selectedProduct = useMemo(
-    () => products.find((p) => p.id === linkedProductId) ?? products[0] ?? null,
+    () => (linkedProductId ? products.find((p) => p.id === linkedProductId) ?? null : null),
     [products, linkedProductId],
   );
+
+  const selectedProductPricePending = useMemo(
+    () => isPricePending(selectedProduct),
+    [selectedProduct],
+  );
+
+  const monthlyQuotaExhausted = monthlyUsed >= quotaSettings.monthlyLimit;
+
+  // Modelos selecionáveis na Fase C: esconde modelos pagos por uso quando pagos estão bloqueados
+  const selectableProviders = useMemo(
+    () =>
+      quotaSettings.allowPaidProviders
+        ? providers
+        : providers.filter((p) => p.pricingMode !== 'paid_per_use'),
+    [providers, quotaSettings.allowPaidProviders],
+  );
+
+  const studioPhotoCatalogOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const vassAssets = VASS_STUDIO_PHOTO_ASSETS.filter((item) => {
+      if (seen.has(item.url)) return false;
+      seen.add(item.url);
+      return true;
+    });
+    const modModels = REAL_EARRING_MODELS.filter((item) => {
+      if (seen.has(item.studioImageUrl)) return false;
+      seen.add(item.studioImageUrl);
+      return true;
+    });
+    return { vassAssets, modModels };
+  }, []);
 
   const selectedProvider = useMemo(() => {
     const [pId, ...mParts] = selectedProviderKey.split('::');
     const mId = mParts.join('::');
     return (
-      providers.find((p) => p.providerId === pId && p.modelId === mId) ??
-      providers.find((p) => p.availability === 'ready') ??
-      providers[0] ??
+      selectableProviders.find((p) => p.providerId === pId && p.modelId === mId) ??
+      selectableProviders.find((p) => p.availability === 'ready') ??
+      selectableProviders[0] ??
       null
     );
-  }, [providers, selectedProviderKey]);
+  }, [selectableProviders, selectedProviderKey]);
 
   const loadStudioMeta = useCallback(async () => {
     if (!isAdmin) return;
@@ -242,8 +288,10 @@ export function VassCreativeStudio({
       setQuotaSettings(quotaRes ?? provRes.quota);
       setUsageLogs(logsRes);
       setSavedCampaigns(campRes);
+      setQuotaError(null);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Falha ao carregar dados do estúdio.';
+      setQuotaError(msg);
       pushToast({ type: 'error', title: 'Erro no Estúdio', description: msg });
     } finally {
       setLoadingProviders(false);
@@ -255,10 +303,10 @@ export function VassCreativeStudio({
   }, [loadStudioMeta]);
 
   useEffect(() => {
-    if (!linkedProductId && products[0]) {
-      setLinkedProductId(products[0].id);
+    if (selectedProductPricePending && includePrice) {
+      setIncludePrice(false);
     }
-  }, [products, linkedProductId]);
+  }, [selectedProductPricePending, includePrice]);
 
   const loadPhotoFromUrl = useCallback(
     async (imageUrl: string, fileNameHint: string, titleHint?: string) => {
@@ -569,20 +617,42 @@ export function VassCreativeStudio({
 
   const handleGenerateCopy = async () => {
     if (!selectedProduct) return;
+    if (quotaError) {
+      pushToast({
+        type: 'error',
+        title: 'Quota indisponível (bloqueio de segurança)',
+        description: quotaError,
+      });
+      return;
+    }
+    if (monthlyQuotaExhausted) {
+      pushToast({
+        type: 'error',
+        title: 'Quota mensal gratuita esgotada',
+        description: `Limite atingido (${monthlyUsed}/${quotaSettings.monthlyLimit}). Sem fallback pago.`,
+      });
+      return;
+    }
     setGeneratingCopy(true);
     try {
+      const pricePayload = isPricePending(selectedProduct)
+        ? PRICE_PENDING_LABEL
+        : formatProductPriceLabel(selectedProduct);
       const res = await requestMarketingCopy({
         productName: selectedProduct.name,
         categoryName: selectedProduct.categoryName,
-        priceAoaFormatted: formatKz(selectedProduct.priceAoa),
+        priceAoaFormatted: pricePayload,
         tone,
       });
+      const safeCaption = res.caption.replace(/\b0(?:[.,]0+)?\s*(?:kz|aoa)\b/gi, PRICE_PENDING_LABEL);
       setHeadline(res.headline);
-      setCaption(res.caption);
+      setCaption(safeCaption);
       pushToast({ type: 'success', title: 'Texto editorial gerado com Gemini' });
+      void loadStudioMeta();
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao gerar texto.';
       pushToast({ type: 'error', title: 'Falha ao gerar texto', description: msg });
+      void loadStudioMeta();
     } finally {
       setGeneratingCopy(false);
     }
@@ -751,6 +821,27 @@ export function VassCreativeStudio({
           </div>
         </div>
       </section>
+
+      {(quotaError || monthlyQuotaExhausted) && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#7B3B2D]/40 bg-[#FDF3F0] px-4 py-3 text-xs text-[#7B3B2D] flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-semibold">
+              {quotaError
+                ? 'Bloqueio preventivo (fail-closed): não foi possível confirmar a quota mensal.'
+                : `Quota mensal gratuita esgotada (${monthlyUsed}/${quotaSettings.monthlyLimit}).`}
+            </p>
+            <p className="text-[11px] opacity-90">
+              {quotaError
+                ? quotaError
+                : 'Todas as chamadas a providers de IA estão bloqueadas até ao próximo mês UTC. Sem fallback pago.'}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Navegação interna do Estúdio com indicador animado */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#EBD5C1] pb-3">
@@ -988,16 +1079,17 @@ export function VassCreativeStudio({
               {/* Associar Produto do Catálogo */}
               <div className="pt-3 border-t border-[#FAF5EF] space-y-2">
                 <label className="block text-[11px] font-semibold text-[#50382D]">
-                  Produto do Catálogo Associado (para preço real em Kz)
+                  Produto do Catálogo Associado (preço real ou sob confirmação)
                 </label>
                 <select
-                  value={selectedProduct?.id ?? ''}
+                  value={linkedProductId}
                   onChange={(e) => setLinkedProductId(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                 >
+                  <option value="">Sem peça associada ({PRICE_PENDING_LABEL})</option>
                   {products.map((prod) => (
                     <option key={prod.id} value={prod.id}>
-                      {prod.name} ({formatKz(prod.priceAoa)})
+                      {prod.name} ({formatProductPriceLabel(prod)})
                     </option>
                   ))}
                 </select>
@@ -1013,29 +1105,64 @@ export function VassCreativeStudio({
 
                 <div className="pt-2 space-y-1.5">
                   <label className="block text-[11px] font-semibold text-[#50382D]">
-                    Ou carregar modelo real dos 7 brincos fotografados
+                    Ou carregar da Biblioteca de Estúdio VASS ({studioPhotoCatalogOptions.vassAssets.length} fotos) / Modelos Reais ({studioPhotoCatalogOptions.modModels.length})
                   </label>
                   <select
                     defaultValue=""
                     onChange={(e) => {
-                      const m = REAL_EARRING_MODELS.find((item) => item.modelCode === e.target.value);
-                      if (m) {
-                        void loadPhotoFromUrl(
-                          m.studioImageUrl,
-                          `${m.modelCode.toLowerCase()}.jpg`,
-                          m.provisionalVisualTitle,
+                      const val = e.target.value;
+                      if (val.startsWith('vass::')) {
+                        const assetId = val.slice('vass::'.length);
+                        const asset = studioPhotoCatalogOptions.vassAssets.find(
+                          (item) => item.id === assetId,
                         );
+                        if (asset) {
+                          const matchingProduct = products.find(
+                            (p) => p.sku === asset.code || p.imageUrl === asset.url,
+                          );
+                          setLinkedProductId(matchingProduct?.id ?? '');
+                          void loadPhotoFromUrl(asset.url, asset.filename, asset.title);
+                        }
+                      } else if (val.startsWith('mod::')) {
+                        const code = val.slice('mod::'.length);
+                        const m = studioPhotoCatalogOptions.modModels.find(
+                          (item) => item.modelCode === code,
+                        );
+                        if (m) {
+                          const matchingProduct = products.find(
+                            (p) => p.id === m.suggestedProductId || p.imageUrl === m.studioImageUrl,
+                          );
+                          setLinkedProductId(matchingProduct?.id ?? '');
+                          void loadPhotoFromUrl(
+                            m.studioImageUrl,
+                            `${m.modelCode.toLowerCase()}.jpg`,
+                            m.provisionalVisualTitle,
+                          );
+                        }
                       }
                       e.target.value = '';
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                   >
-                    <option value="">Selecionar fotografia real tratada...</option>
-                    {REAL_EARRING_MODELS.map((m) => (
-                      <option key={m.modelCode} value={m.modelCode}>
-                        {m.modelCode} — {m.provisionalVisualTitle}
-                      </option>
-                    ))}
+                    <option value="">Selecionar foto da Biblioteca (0 Kz)...</option>
+                    <optgroup
+                      label={`Fotos de Estúdio VASS (${studioPhotoCatalogOptions.vassAssets.length} fotos · VASS-001..007)`}
+                    >
+                      {studioPhotoCatalogOptions.vassAssets.map((asset) => (
+                        <option key={asset.id} value={`vass::${asset.id}`}>
+                          {asset.label} — {PRICE_PENDING_LABEL}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup
+                      label={`Modelos Reais Fotografados (${studioPhotoCatalogOptions.modModels.length} modelos · MOD-01..07)`}
+                    >
+                      {studioPhotoCatalogOptions.modModels.map((m) => (
+                        <option key={m.modelCode} value={`mod::${m.modelCode}`}>
+                          {m.modelCode} — {m.provisionalVisualTitle} — {PRICE_PENDING_LABEL}
+                        </option>
+                      ))}
+                    </optgroup>
                   </select>
                 </div>
               </div>
@@ -1065,17 +1192,19 @@ export function VassCreativeStudio({
                 </div>
                 <button
                   type="button"
-                  disabled={!uploadedPhoto || analyzing}
+                  disabled={!uploadedPhoto || analyzing || monthlyQuotaExhausted || Boolean(quotaError)}
                   onClick={() => void handleRunAnalysis()}
                   className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
                   <Eye className="w-4 h-4 text-[#E5BD70]" />
                   <span>
-                    {analyzing
-                      ? 'A analisar peça original...'
-                      : analysis
-                        ? 'Reanalisar Fotografia (Fase A/B)'
-                        : 'Analisar Peça com Gemini (Fase A/B)'}
+                    {monthlyQuotaExhausted
+                      ? 'Quota mensal esgotada (sem fallback pago)'
+                      : analyzing
+                        ? 'A analisar peça original...'
+                        : analysis
+                          ? 'Reanalisar Fotografia (Fase A/B)'
+                          : 'Analisar Peça com Gemini (Fase A/B)'}
                   </span>
                 </button>
               </div>
@@ -1167,7 +1296,7 @@ export function VassCreativeStudio({
                   onChange={(e) => setSelectedProviderKey(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                 >
-                  {providers.map((cap) => {
+                  {selectableProviders.map((cap) => {
                     const key = `${cap.providerId}::${cap.modelId}`;
                     const statusLabel = getAvailabilityBadge(cap).label;
                     return (
@@ -1177,6 +1306,11 @@ export function VassCreativeStudio({
                     );
                   })}
                 </select>
+                {!quotaSettings.allowPaidProviders && (
+                  <p className="text-[11px] text-[#8B5A12]">
+                    Modelos pagos por uso estão ocultos e bloqueados — sem plano pago.
+                  </p>
+                )}
 
                 {selectedProvider && (
                   <div className="p-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-[11px] space-y-1">
@@ -1203,16 +1337,20 @@ export function VassCreativeStudio({
                     !uploadedPhoto ||
                     editingImage ||
                     !selectedProvider ||
-                    selectedProvider.availability !== 'ready'
+                    selectedProvider.availability !== 'ready' ||
+                    monthlyQuotaExhausted ||
+                    Boolean(quotaError)
                   }
                   onClick={() => void handleRunEdit()}
                   className="w-full py-3 px-4 rounded-lg bg-[#C49343] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
                 >
                   <Wand2 className="w-4 h-4" />
                   <span>
-                    {editingImage
-                      ? 'A editar cenário preservando a peça...'
-                      : 'Aplicar Cenário com IA (Fase C)'}
+                    {monthlyQuotaExhausted
+                      ? 'Quota mensal esgotada (sem fallback pago)'
+                      : editingImage
+                        ? 'A editar cenário preservando a peça...'
+                        : 'Aplicar Cenário com IA (Fase C)'}
                   </span>
                 </button>
               </div>
@@ -1448,16 +1586,17 @@ export function VassCreativeStudio({
 
               <div>
                 <label className="block text-xs font-semibold text-[#50382D] mb-1">
-                  Peça do Catálogo (Preço Real em Kz)
+                  Peça do Catálogo (Preço real ou sob confirmação)
                 </label>
                 <select
-                  value={selectedProduct?.id ?? ''}
+                  value={linkedProductId}
                   onChange={(e) => setLinkedProductId(e.target.value)}
                   className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
                 >
+                  <option value="">Sem peça associada — {PRICE_PENDING_LABEL}</option>
                   {products.map((prod) => (
                     <option key={prod.id} value={prod.id}>
-                      {prod.name} — {formatKz(prod.priceAoa)}
+                      {prod.name} — {formatProductPriceLabel(prod)}
                     </option>
                   ))}
                 </select>
@@ -1507,23 +1646,45 @@ export function VassCreativeStudio({
 
               <button
                 type="button"
-                disabled={generatingCopy || !selectedProduct}
+                disabled={
+                  generatingCopy || !selectedProduct || monthlyQuotaExhausted || Boolean(quotaError)
+                }
                 onClick={() => void handleGenerateCopy()}
                 className="w-full py-2.5 px-4 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] transition-colors disabled:opacity-50 inline-flex items-center justify-center gap-2"
               >
                 <TypeIcon className="w-4 h-4 text-[#E5BD70]" />
-                <span>{generatingCopy ? 'A escrever com Gemini...' : 'Gerar Título & Legenda'}</span>
+                <span>
+                  {monthlyQuotaExhausted
+                    ? 'Quota mensal esgotada'
+                    : generatingCopy
+                      ? 'A escrever com Gemini...'
+                      : 'Gerar Título & Legenda'}
+                </span>
               </button>
 
               <div className="space-y-2 pt-2 border-t border-[#FAF5EF]">
-                <label className="flex items-center gap-2 text-xs text-[#11100F] cursor-pointer">
+                <label
+                  className={`flex items-start gap-2 text-xs ${
+                    selectedProductPricePending
+                      ? 'text-[#8C837C] cursor-not-allowed'
+                      : 'text-[#11100F] cursor-pointer'
+                  }`}
+                >
                   <input
                     type="checkbox"
-                    checked={includePrice}
+                    checked={includePrice && !selectedProductPricePending}
+                    disabled={selectedProductPricePending}
                     onChange={(e) => setIncludePrice(e.target.checked)}
-                    className="accent-[#C49343]"
+                    className="accent-[#C49343] mt-0.5 disabled:opacity-50"
                   />
-                  <span>Mostrar preço real em Kz no cartaz</span>
+                  <span>
+                    <span className="block">Mostrar preço real em Kz no cartaz</span>
+                    {selectedProductPricePending && (
+                      <span className="block text-[10px] text-[#8B5A12]">
+                        {PRICE_PENDING_LABEL} — desativado até existir preço confirmado &gt; 0 Kz.
+                      </span>
+                    )}
+                  </span>
                 </label>
                 <label className="flex items-center gap-2 text-xs text-[#11100F] cursor-pointer">
                   <input
@@ -1844,15 +2005,19 @@ export function VassCreativeStudio({
                     const key = `${cap.providerId}::${cap.modelId}`;
                     const badge = getAvailabilityBadge(cap);
                     const health = healthResults[key];
+                    const isPaidBlocked =
+                      cap.pricingMode === 'paid_per_use' && !quotaSettings.allowPaidProviders;
                     return (
-                      <tr key={key} className="align-top">
+                      <tr key={key} className={`align-top ${isPaidBlocked ? 'opacity-65' : ''}`}>
                         <td className="py-3 pr-4">
                           <p className="font-semibold text-[#11100F]">{cap.modelLabel}</p>
                           <p className="text-[11px] text-[#50382D]">
                             {cap.providerLabel} · <code className="text-[10px]">{cap.modelId}</code>
                           </p>
                           <p className="text-[11px] text-[#50382D] mt-0.5">
-                            {cap.verifiedStatusNote}
+                            {isPaidBlocked
+                              ? 'Bloqueado — sem plano pago. Este modelo está desativado enquanto pagos estiverem bloqueados.'
+                              : cap.verifiedStatusNote}
                           </p>
                           {health && (
                             <p
@@ -1883,11 +2048,20 @@ export function VassCreativeStudio({
                         <td className="py-3 pl-3 text-right whitespace-nowrap">
                           <button
                             type="button"
-                            disabled={testingHealthKey === key}
+                            disabled={
+                              testingHealthKey === key ||
+                              isPaidBlocked ||
+                              monthlyQuotaExhausted ||
+                              Boolean(quotaError)
+                            }
                             onClick={() => void handleTestHealth(cap)}
                             className="px-3 py-1.5 rounded-lg border border-[#EBD5C1] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] disabled:opacity-50"
                           >
-                            {testingHealthKey === key ? 'A testar...' : 'Testar'}
+                            {isPaidBlocked
+                              ? 'Bloqueado'
+                              : testingHealthKey === key
+                                ? 'A testar...'
+                                : 'Testar'}
                           </button>
                         </td>
                       </tr>
