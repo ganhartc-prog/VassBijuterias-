@@ -64,8 +64,24 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  const safeErrorText = (() => {
+    if (error instanceof Error) return error.message;
+    if (typeof error === 'string') return error;
+    if (error && typeof error === 'object') {
+      const msg = (error as { message?: unknown }).message;
+      if (typeof msg === 'string' && msg.trim()) return msg.trim();
+      try {
+        const serialized = JSON.stringify(error);
+        if (serialized && serialized !== '{}') return serialized.slice(0, 320);
+      } catch {
+        // ignore circular JSON
+      }
+    }
+    return 'Erro Firestore desconhecido.';
+  })();
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: safeErrorText,
     code: extractFirebaseCode(error),
     authContext: {
       isAuthenticated: Boolean(auth.currentUser),

@@ -115,6 +115,20 @@ assert.match(rulesText, /'editedImageUrl'/);
 assert.match(rulesText, /'compositionStyle'/);
 assert.match(rulesText, /'isPrimaryProductPhoto'/);
 
+// 8. Regras explícitas para Marketing Studio (aiUsageLogs, studioConfig e campaigns)
+assert.match(
+  rulesText,
+  /match \/aiUsageLogs\/\{logId\}\s*\{[\s\S]*allow get: if isValidId\(logId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*isValidAiUsageLog\(incoming\(\), logId\) &&[\s\S]*incoming\(\)\.performedByUid == request\.auth\.uid &&[\s\S]*incoming\(\)\.createdAt == request\.time;[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/,
+);
+assert.match(
+  rulesText,
+  /match \/studioConfig\/\{configId\}\s*\{[\s\S]*allow get: if isValidId\(configId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*isValidStudioConfig\(incoming\(\), configId\)[\s\S]*allow update: if isAdmin\(\) &&[\s\S]*allow delete: if false;/,
+);
+assert.match(
+  rulesText,
+  /match \/campaigns\/\{campaignId\}\s*\{[\s\S]*allow get: if isValidId\(campaignId\) && isAdmin\(\);[\s\S]*allow list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\) &&[\s\S]*allow update: if isAdmin\(\) &&[\s\S]*allow delete: if isAdmin\(\) && isValidId\(campaignId\);/,
+);
+
 console.log(
   'Regras Firestore e Storage validadas com sucesso (isolamento público/admin e allowlist dos 3 administradores).',
 );

@@ -8,6 +8,7 @@ import type {
 import {
   beginFirestoreTransaction,
   commitFirestoreTransaction,
+  formatSafeErrorDetail,
   fromFirestoreDoc,
   getFirestoreDbBase,
   getFirestoreDocRest,
@@ -68,7 +69,7 @@ export async function getStudioQuotaConfig(
   try {
     doc = await getFirestoreDocRest('studioConfig/settings', idToken);
   } catch (err) {
-    const detail = err instanceof Error ? err.message : 'erro desconhecido';
+    const detail = formatSafeErrorDetail(err);
     throw new StudioQuotaUnavailableError(
       `Não foi possível verificar as definições de quota do estúdio (fail-closed): ${detail}`,
     );
@@ -132,7 +133,7 @@ export async function getMonthlyUsageCount(idToken: string): Promise<number> {
     const parsedLogs = docs.map((d) => fromFirestoreDoc<Partial<AiUsageLog>>(d));
     return countMonthlyUsageFromLogs(parsedLogs);
   } catch (err) {
-    const detail = err instanceof Error ? err.message : 'erro desconhecido';
+    const detail = formatSafeErrorDetail(err);
     throw new StudioQuotaUnavailableError(
       `Não foi possível contar o consumo mensal em aiUsageLogs — operação bloqueada por segurança (fail-closed): ${detail}`,
     );
@@ -155,6 +156,67 @@ export async function listStudioCapabilities(idToken: string): Promise<{
   );
 
   return { providers, quota, monthlyUsed };
+}
+
+export interface StudioCapabilitiesSafeResult {
+  providers: ImageProviderCapability[];
+  quota: StudioQuotaSettings;
+  monthlyUsed: number | null;
+  quotaAvailable: boolean;
+  quotaError: string | null;
+  quotaStatusCode: number | null;
+}
+
+/**
+ * Devolve sempre a matriz completa de providers/modelos para diagnóstico na UI,
+ * separando falhas de leitura/contagem de quota (sem esconder os modelos nem abrir geração).
+ * Os endpoints de geração continuam estritamente bloqueados via enforceStudioQuotaGate (503).
+ */
+export async function listStudioCapabilitiesSafe(
+  idToken: string,
+  deps?: {
+    getQuota?: (token: string) => Promise<StudioQuotaSettings>;
+    getMonthlyUsed?: (token: string) => Promise<number>;
+  },
+): Promise<StudioCapabilitiesSafeResult> {
+  const getQuota = deps?.getQuota ?? getStudioQuotaConfig;
+  const getMonthlyUsed = deps?.getMonthlyUsed ?? getMonthlyUsageCount;
+
+  const [quotaResult, countResult] = await Promise.allSettled([
+    getQuota(idToken),
+    getMonthlyUsed(idToken),
+  ]);
+
+  const quota =
+    quotaResult.status === 'fulfilled'
+      ? quotaResult.value
+      : { ...DEFAULT_STUDIO_QUOTA, allowPaidProviders: false };
+
+  const monthlyUsed = countResult.status === 'fulfilled' ? countResult.value : null;
+  const errors: string[] = [];
+
+  if (quotaResult.status === 'rejected') {
+    errors.push(formatSafeErrorDetail(quotaResult.reason));
+  }
+  if (countResult.status === 'rejected') {
+    errors.push(formatSafeErrorDetail(countResult.reason));
+  }
+
+  const quotaAvailable = errors.length === 0 && monthlyUsed !== null;
+  const quotaExhausted = quotaAvailable ? monthlyUsed >= quota.monthlyLimit : false;
+
+  const providers = ALL_IMAGE_ADAPTERS.map((adapter) =>
+    resolveAdapterCapability(adapter, quota.allowPaidProviders, quotaExhausted),
+  );
+
+  return {
+    providers,
+    quota,
+    monthlyUsed,
+    quotaAvailable,
+    quotaError: quotaAvailable ? null : errors.join(' | '),
+    quotaStatusCode: quotaAvailable ? null : 503,
+  };
 }
 
 export interface QuotaGateDecision {
@@ -198,10 +260,7 @@ export async function enforceStudioQuotaGate(params: {
       getMonthlyUsed(params.idToken),
     ]);
   } catch (err) {
-    const msg =
-      err instanceof Error
-        ? err.message
-        : 'Quota indisponível — operação bloqueada por segurança (fail-closed).';
+    const msg = formatSafeErrorDetail(err);
     return {
       allowed: false,
       status: 503,

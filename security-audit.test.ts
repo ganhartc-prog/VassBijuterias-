@@ -13,14 +13,17 @@ import {
   isValidEntityId,
 } from './server.ts';
 import { resolveAllowedCorsOrigin } from './src/backend/vassApiCore.ts';
+import { formatSafeErrorDetail } from './src/backend/firestoreRest.ts';
 import {
   CLOUDFLARE_IMAGE_ADAPTERS,
   hasCloudflareAiBinding,
   setCloudflareAiBinding,
 } from './src/backend/aiProviders/cloudflareAdapter.ts';
+import { GEMINI_IMAGE_ADAPTERS } from './src/backend/aiProviders/geminiAdapter.ts';
 import {
   countMonthlyUsageFromLogs,
   enforceStudioQuotaGate,
+  listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
 } from './src/backend/aiProviders/registry.ts';
 import {
@@ -981,6 +984,45 @@ async function runSecurityAuditTests(): Promise<void> {
       'utf-8',
     );
     assert.ok(!/pageSize:\s*'50'/.test(registrySrc), 'getMonthlyUsageCount não pode truncar em 50 registos');
+
+    // 9i. Serialização segura de erros (nunca "[object Object]"), lista não vazia com quota indisponível e bloqueio sem billing de gemini-3.1-flash-lite-image
+    assert.ok(
+      !/\[object Object\]/.test(
+        formatSafeErrorDetail({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Missing or insufficient permissions.' } }),
+      ),
+    );
+    assert.match(
+      formatSafeErrorDetail([{ error: { code: 403, status: 'PERMISSION_DENIED', message: 'Missing or insufficient permissions.' } }]),
+      /403.*PERMISSION_DENIED.*Missing or insufficient permissions/,
+    );
+    assert.ok(!/\[object Object\]/.test(formatSafeErrorDetail({ foo: 'bar' })));
+    assert.ok(!/AIzaSyDummy/.test(formatSafeErrorDetail({ message: 'Erro AIzaSyDummySecretValue123456789' })));
+
+    const safeCapsOnError = await listStudioCapabilitiesSafe('fake-token', {
+      getQuota: async () => {
+        throw Object.assign(new Error('Missing or insufficient permissions.'), {
+          statusCode: 403,
+          code: 'PERMISSION_DENIED',
+        });
+      },
+      getMonthlyUsed: async () => {
+        throw new Error('Falha ao listar aiUsageLogs');
+      },
+    });
+    assert.equal(safeCapsOnError.quotaAvailable, false);
+    assert.equal(safeCapsOnError.monthlyUsed, null);
+    assert.equal(safeCapsOnError.quotaStatusCode, 503);
+    assert.ok(safeCapsOnError.providers.length > 0, 'Tabela de providers não pode ficar vazia em falha de quota');
+    assert.match(safeCapsOnError.quotaError ?? '', /403.*PERMISSION_DENIED/);
+    assert.ok(!/\[object Object\]/.test(safeCapsOnError.quotaError ?? ''));
+
+    const geminiFlashAdapter = GEMINI_IMAGE_ADAPTERS.find(
+      (a) => a.modelId === 'gemini-3.1-flash-lite-image',
+    );
+    assert.ok(geminiFlashAdapter);
+    const geminiFlashCap = resolveAdapterCapability(geminiFlashAdapter, false, false);
+    assert.equal(geminiFlashCap.availability, 'quota_exhausted');
+    assert.match(geminiFlashCap.pricingNote, /Sem quota gratuita de imagem — bloqueado sem billing/);
   } finally {
     if (fs.existsSync(savedAbs)) {
       fs.unlinkSync(savedAbs);

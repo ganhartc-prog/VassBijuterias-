@@ -58,6 +58,7 @@ export interface ImageProviderAdapter {
   verifiedStatusNote: string;
   isConfigured: () => boolean;
   isVerifiedModel: boolean;
+  quotaBlockedReason?: string;
   editImage: (request: EditImageRequest) => Promise<EditImageResult>;
   healthCheck: () => Promise<HealthCheckResult>;
 }
@@ -154,11 +155,16 @@ export function resolveAdapterCapability(
     availability = 'unsupported_editing';
   } else if (adapter.pricingMode === 'paid_per_use' && !allowPaidProviders) {
     availability = 'paid_locked';
+  } else if (adapter.quotaBlockedReason && !allowPaidProviders) {
+    availability = 'quota_exhausted';
   } else if (!envConfigured) {
     availability = 'missing_key';
   } else if (monthlyQuotaExhausted) {
     availability = 'quota_exhausted';
   }
+
+  const isPaidLocked = adapter.pricingMode === 'paid_per_use' && !allowPaidProviders;
+  const isQuotaBlockedNoBilling = Boolean(adapter.quotaBlockedReason && !allowPaidProviders);
 
   return {
     providerId: adapter.providerId,
@@ -171,12 +177,15 @@ export function resolveAdapterCapability(
     supportsMultipleReferences: adapter.supportsMultipleReferences,
     maxImageSizeBytes: adapter.maxImageSizeBytes,
     pricingMode: adapter.pricingMode,
-    pricingNote:
-      adapter.pricingMode === 'paid_per_use' && !allowPaidProviders
-        ? 'Bloqueado — sem plano pago. Ative apenas se houver autorização explícita.'
+    pricingNote: isPaidLocked
+      ? 'Bloqueado — sem plano pago. Ative apenas se houver autorização explícita.'
+      : isQuotaBlockedNoBilling
+        ? adapter.quotaBlockedReason!
         : adapter.pricingNote,
     availability,
     envConfigured,
-    verifiedStatusNote: adapter.verifiedStatusNote,
+    verifiedStatusNote: isQuotaBlockedNoBilling
+      ? `${adapter.quotaBlockedReason!} (HTTP 429 confirmado no teste). Gemini texto (gemini-4-hydrogen) continua ativo.`
+      : adapter.verifiedStatusNote,
   };
 }

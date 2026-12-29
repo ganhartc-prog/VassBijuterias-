@@ -20,26 +20,72 @@ async function getBearerHeader(): Promise<Record<string, string>> {
   };
 }
 
+function extractApiErrorText(value: unknown, fallback: string): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (value && typeof value === 'object') {
+    const rec = value as { message?: unknown; error?: unknown; status?: unknown; code?: unknown };
+    if (typeof rec.message === 'string' && rec.message.trim() && rec.message.trim() !== '[object Object]') {
+      const prefix =
+        typeof rec.code === 'string' && rec.code.trim()
+          ? `${rec.code.trim()}: `
+          : typeof rec.status === 'string' && rec.status.trim()
+            ? `${rec.status.trim()}: `
+            : '';
+      return `${prefix}${rec.message.trim()}`;
+    }
+    if (rec.error !== undefined && rec.error !== value) {
+      return extractApiErrorText(rec.error, fallback);
+    }
+    try {
+      const json = JSON.stringify(value);
+      if (json && json !== '{}') return json.slice(0, 320);
+    } catch {
+      // ignore circular JSON
+    }
+  }
+  return fallback;
+}
+
 export async function fetchStudioProvidersAdmin(): Promise<{
   providers: ImageProviderCapability[];
   quota: StudioQuotaSettings;
-  monthlyUsed: number;
+  monthlyUsed: number | null;
+  quotaAvailable: boolean;
+  quotaError: string | null;
 }> {
   const headers = await getBearerHeader();
   const res = await fetch(getApiUrl('/api/studio/providers'), { headers });
-  const data = (await res.json()) as {
+  const data = (await res.json().catch(() => ({}))) as {
     providers?: ImageProviderCapability[];
     quota?: StudioQuotaSettings;
-    monthlyUsed?: number;
-    error?: string;
+    monthlyUsed?: number | null;
+    quotaAvailable?: boolean;
+    quotaError?: unknown;
+    error?: unknown;
   };
-  if (!res.ok || !data.providers || !data.quota) {
-    throw new Error(data.error ?? 'Erro ao carregar matriz de providers do estúdio.');
+  if (!Array.isArray(data.providers) || !data.quota) {
+    throw new Error(
+      extractApiErrorText(data.error ?? data.quotaError, 'Erro ao carregar matriz de providers do estúdio.'),
+    );
   }
+  const quotaAvailable =
+    typeof data.quotaAvailable === 'boolean' ? data.quotaAvailable : res.ok;
+  const quotaError =
+    !quotaAvailable || data.quotaError
+      ? extractApiErrorText(
+          data.quotaError ?? data.error,
+          'Não foi possível confirmar a quota mensal de IA (fail-closed).',
+        )
+      : null;
   return {
     providers: data.providers,
     quota: data.quota,
-    monthlyUsed: data.monthlyUsed ?? 0,
+    monthlyUsed: typeof data.monthlyUsed === 'number' ? data.monthlyUsed : null,
+    quotaAvailable,
+    quotaError,
   };
 }
 

@@ -40,15 +40,7 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        isAuthorizedAdminEmail() ||
-        (
-          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.email == request.auth.token.email &&
-          isAuthorizedAdminEmail()
-        )
-      );
+      return isVerifiedUser() && isAuthorizedAdminEmail();
     }
 
     function isNonEmptyString(val, maxLen) {

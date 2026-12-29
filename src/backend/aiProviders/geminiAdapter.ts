@@ -143,6 +143,7 @@ function createGeminiImageAdapter(config: {
   pricingMode: 'free_quota_limited' | 'paid_per_use';
   pricingNote: string;
   verifiedStatusNote: string;
+  quotaBlockedReason?: string;
 }): ImageProviderAdapter {
   return {
     providerId: 'gemini',
@@ -159,6 +160,7 @@ function createGeminiImageAdapter(config: {
     verifiedStatusNote: config.verifiedStatusNote,
     isConfigured: isGeminiConfigured,
     isVerifiedModel: true,
+    quotaBlockedReason: config.quotaBlockedReason,
     async editImage(req: EditImageRequest): Promise<EditImageResult> {
       const startedAt = Date.now();
       const ai = getGeminiClient();
@@ -255,8 +257,10 @@ export const GEMINI_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
     modelId: 'gemini-3.1-flash-lite-image',
     modelLabel: 'Gemini Nano Banana (Flash Image)',
     pricingMode: 'free_quota_limited',
-    pricingNote: 'Quota limitada / pode exigir faturação ativa no Google AI Studio para geração e edição de imagem.',
-    verifiedStatusNote: 'Modelo oficial verificado para entrada multimodal (imagem + instruções) e edição de fundo.',
+    pricingNote: 'Sem quota gratuita de imagem — bloqueado sem billing.',
+    verifiedStatusNote:
+      'Sem quota gratuita de imagem — bloqueado sem billing (HTTP 429 confirmado no teste). Gemini texto (gemini-4-hydrogen) continua ativo.',
+    quotaBlockedReason: 'Sem quota gratuita de imagem — bloqueado sem billing.',
   }),
   createGeminiImageAdapter({
     modelId: 'gemini-nano-banana-3',

@@ -117,11 +117,15 @@ function getAvailabilityBadge(cap: ImageProviderCapability): {
         label: 'Bloqueado — sem plano pago',
         toneClass: 'text-[#8B5A12] bg-[#FFF8EB] border-[#E5BD70]',
       };
-    case 'quota_exhausted':
+    case 'quota_exhausted': {
+      const noBilling = /sem billing|sem quota gratuita/i.test(
+        `${cap.pricingNote} ${cap.verifiedStatusNote}`,
+      );
       return {
-        label: 'Quota mensal esgotada',
+        label: noBilling ? 'Sem quota gratuita' : 'Quota mensal esgotada',
         toneClass: 'text-[#7B3B2D] bg-[#FDF1EE] border-[#E8BEB4]',
       };
+    }
     case 'missing_key':
       return {
         label: 'Chave não configurada',
@@ -185,7 +189,8 @@ export function VassCreativeStudio({
     allowPaidProviders: false,
     maxImageUploadMb: 5,
   });
-  const [monthlyUsed, setMonthlyUsed] = useState(0);
+  const [monthlyUsed, setMonthlyUsed] = useState<number | null>(null);
+  const [quotaAvailable, setQuotaAvailable] = useState(false);
   const [savingQuota, setSavingQuota] = useState(false);
   const [usageLogs, setUsageLogs] = useState<AiUsageLog[]>([]);
   const [healthResults, setHealthResults] = useState<
@@ -236,7 +241,8 @@ export function VassCreativeStudio({
     [selectedProduct],
   );
 
-  const monthlyQuotaExhausted = monthlyUsed >= quotaSettings.monthlyLimit;
+  const monthlyQuotaExhausted =
+    quotaAvailable && monthlyUsed !== null && monthlyUsed >= quotaSettings.monthlyLimit;
 
   // Modelos selecionáveis na Fase C: esconde modelos pagos por uso quando pagos estão bloqueados
   const selectableProviders = useMemo(
@@ -285,12 +291,20 @@ export function VassCreativeStudio({
       ]);
       setProviders(provRes.providers);
       setMonthlyUsed(provRes.monthlyUsed);
+      setQuotaAvailable(provRes.quotaAvailable);
       setQuotaSettings(quotaRes ?? provRes.quota);
       setUsageLogs(logsRes);
       setSavedCampaigns(campRes);
-      setQuotaError(null);
+      setQuotaError(provRes.quotaError);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Falha ao carregar dados do estúdio.';
+      const msg =
+        error instanceof Error
+          ? error.message
+          : typeof error === 'string'
+            ? error
+            : 'Falha ao carregar dados do estúdio.';
+      setQuotaAvailable(false);
+      setMonthlyUsed(null);
       setQuotaError(msg);
       pushToast({ type: 'error', title: 'Erro no Estúdio', description: msg });
     } finally {
@@ -629,7 +643,7 @@ export function VassCreativeStudio({
       pushToast({
         type: 'error',
         title: 'Quota mensal gratuita esgotada',
-        description: `Limite atingido (${monthlyUsed}/${quotaSettings.monthlyLimit}). Sem fallback pago.`,
+        description: `Limite atingido (${monthlyUsed ?? quotaSettings.monthlyLimit}/${quotaSettings.monthlyLimit}). Sem fallback pago.`,
       });
       return;
     }
@@ -777,10 +791,10 @@ export function VassCreativeStudio({
     }
   };
 
-  const usagePercent = Math.min(
-    100,
-    Math.round((monthlyUsed / Math.max(1, quotaSettings.monthlyLimit)) * 100),
-  );
+  const usagePercent =
+    quotaAvailable && monthlyUsed !== null
+      ? Math.min(100, Math.round((monthlyUsed / Math.max(1, quotaSettings.monthlyLimit)) * 100))
+      : 0;
 
   return (
     <div className="space-y-6">
@@ -804,7 +818,7 @@ export function VassCreativeStudio({
             <div className="flex items-center justify-between text-[11px] text-[#EBD5C1] mb-1.5">
               <span>Consumo mensal IA</span>
               <span className="font-semibold text-white tabular-nums">
-                {monthlyUsed} / {quotaSettings.monthlyLimit}
+                {quotaAvailable && monthlyUsed !== null ? monthlyUsed : '—'} / {quotaSettings.monthlyLimit}
               </span>
             </div>
             <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
@@ -832,7 +846,7 @@ export function VassCreativeStudio({
             <p className="font-semibold">
               {quotaError
                 ? 'Bloqueio preventivo (fail-closed): não foi possível confirmar a quota mensal.'
-                : `Quota mensal gratuita esgotada (${monthlyUsed}/${quotaSettings.monthlyLimit}).`}
+                : `Quota mensal gratuita esgotada (${monthlyUsed ?? quotaSettings.monthlyLimit}/${quotaSettings.monthlyLimit}).`}
             </p>
             <p className="text-[11px] opacity-90">
               {quotaError
@@ -2007,8 +2021,14 @@ export function VassCreativeStudio({
                     const health = healthResults[key];
                     const isPaidBlocked =
                       cap.pricingMode === 'paid_per_use' && !quotaSettings.allowPaidProviders;
+                    const isQuotaBlockedNoBilling =
+                      cap.availability === 'quota_exhausted' &&
+                      /sem billing|sem quota gratuita/i.test(
+                        `${cap.pricingNote} ${cap.verifiedStatusNote}`,
+                      );
+                    const isRowDisabled = isPaidBlocked || isQuotaBlockedNoBilling;
                     return (
-                      <tr key={key} className={`align-top ${isPaidBlocked ? 'opacity-65' : ''}`}>
+                      <tr key={key} className={`align-top ${isRowDisabled ? 'opacity-70' : ''}`}>
                         <td className="py-3 pr-4">
                           <p className="font-semibold text-[#11100F]">{cap.modelLabel}</p>
                           <p className="text-[11px] text-[#50382D]">
@@ -2050,14 +2070,15 @@ export function VassCreativeStudio({
                             type="button"
                             disabled={
                               testingHealthKey === key ||
-                              isPaidBlocked ||
+                              isRowDisabled ||
                               monthlyQuotaExhausted ||
+                              !quotaAvailable ||
                               Boolean(quotaError)
                             }
                             onClick={() => void handleTestHealth(cap)}
                             className="px-3 py-1.5 rounded-lg border border-[#EBD5C1] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] disabled:opacity-50"
                           >
-                            {isPaidBlocked
+                            {isRowDisabled
                               ? 'Bloqueado'
                               : testingHealthKey === key
                                 ? 'A testar...'

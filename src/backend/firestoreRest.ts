@@ -126,6 +126,94 @@ export function fromFirestoreDoc<T = Record<string, unknown>>(doc: FirestoreDocu
   return out as T;
 }
 
+export function formatSafeErrorDetail(err: unknown, fallbackStatus?: number): string {
+  const redact = (value: string): string =>
+    value
+      .replace(/AIza[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/sk-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/nvapi-[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/hf_[0-9A-Za-z_-]{16,}/g, '[REDACTED_KEY]')
+      .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [REDACTED]')
+      .slice(0, 320);
+
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (!trimmed || trimmed === '[object Object]') {
+      return fallbackStatus ? `HTTP ${fallbackStatus}: erro desconhecido.` : 'erro desconhecido.';
+    }
+    return redact(trimmed);
+  }
+
+  if (err instanceof Error) {
+    const anyErr = err as Error & { statusCode?: number; code?: string };
+    const status = typeof anyErr.statusCode === 'number' ? anyErr.statusCode : fallbackStatus;
+    const code = typeof anyErr.code === 'string' && anyErr.code.trim() ? anyErr.code.trim() : undefined;
+    const msg =
+      anyErr.message && anyErr.message.trim() && anyErr.message.trim() !== '[object Object]'
+        ? anyErr.message.trim()
+        : 'erro sem mensagem';
+    const prefixParts: string[] = [];
+    if (status) prefixParts.push(`HTTP ${status}`);
+    if (code) prefixParts.push(code);
+    return redact(prefixParts.length ? `${prefixParts.join(' ')}: ${msg}` : msg);
+  }
+
+  if (Array.isArray(err) && err.length > 0) {
+    return formatSafeErrorDetail(err[0], fallbackStatus);
+  }
+
+  if (err && typeof err === 'object') {
+    const rec = err as {
+      error?: unknown;
+      message?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      raw?: unknown;
+    };
+    if (rec.error !== undefined && rec.error !== err) {
+      const nestedStatus =
+        typeof rec.statusCode === 'number'
+          ? rec.statusCode
+          : typeof rec.code === 'number'
+            ? rec.code
+            : fallbackStatus;
+      return formatSafeErrorDetail(rec.error, nestedStatus);
+    }
+    const status =
+      typeof rec.statusCode === 'number'
+        ? rec.statusCode
+        : typeof rec.code === 'number'
+          ? rec.code
+          : fallbackStatus;
+    const code =
+      typeof rec.status === 'string' && rec.status.trim()
+        ? rec.status.trim()
+        : typeof rec.code === 'string' && rec.code.trim()
+          ? rec.code.trim()
+          : undefined;
+    const msg =
+      typeof rec.message === 'string' && rec.message.trim() && rec.message.trim() !== '[object Object]'
+        ? rec.message.trim()
+        : typeof rec.raw === 'string' && rec.raw.trim()
+          ? rec.raw.trim()
+          : (() => {
+              try {
+                const json = JSON.stringify(rec);
+                return json && json !== '{}' ? json : 'erro sem detalhes';
+              } catch {
+                return 'erro sem detalhes';
+              }
+            })();
+    const prefixParts: string[] = [];
+    if (status) prefixParts.push(`HTTP ${status}`);
+    if (code) prefixParts.push(code);
+    return redact(prefixParts.length ? `${prefixParts.join(' ')}: ${msg}` : msg);
+  }
+
+  return fallbackStatus ? `HTTP ${fallbackStatus}: erro desconhecido.` : 'erro desconhecido.';
+}
+
 async function firestoreRequest<T>(
   url: string,
   idToken: string,
@@ -149,12 +237,35 @@ async function firestoreRequest<T>(
     }
   }
   if (!res.ok) {
-    const errObj = parsed as { error?: { message?: string; status?: string } };
-    const message =
-      errObj?.error?.message || `Erro Firestore (${res.status})`;
-    const err = new Error(message) as Error & { statusCode?: number; code?: string };
+    const first = Array.isArray(parsed) ? parsed[0] : parsed;
+    const errRec = (first && typeof first === 'object' ? first : {}) as {
+      error?: { message?: unknown; status?: unknown; code?: unknown } | string;
+      message?: unknown;
+      raw?: unknown;
+    };
+    const nestedErr = errRec.error && typeof errRec.error === 'object' ? errRec.error : undefined;
+    const rawMsg =
+      typeof nestedErr?.message === 'string'
+        ? nestedErr.message
+        : typeof errRec.error === 'string'
+          ? errRec.error
+          : typeof errRec.message === 'string'
+            ? errRec.message
+            : typeof errRec.raw === 'string'
+              ? errRec.raw
+              : formatSafeErrorDetail(parsed, res.status);
+    const errCode =
+      typeof nestedErr?.status === 'string'
+        ? nestedErr.status
+        : typeof nestedErr?.code === 'string'
+          ? nestedErr.code
+          : undefined;
+    const err = new Error(rawMsg || `Erro Firestore (HTTP ${res.status})`) as Error & {
+      statusCode?: number;
+      code?: string;
+    };
     err.statusCode = res.status;
-    err.code = errObj?.error?.status;
+    err.code = errCode;
     throw err;
   }
   return parsed as T;

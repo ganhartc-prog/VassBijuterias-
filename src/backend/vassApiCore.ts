@@ -3,9 +3,8 @@ import { analyzeJewelryWithGemini } from './aiProviders/geminiAdapter.ts';
 import {
   enforceStudioQuotaGate,
   findAdapter,
-  listStudioCapabilities,
+  listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
-  StudioQuotaUnavailableError,
   writeAiUsageLogRest,
 } from './aiProviders/registry.ts';
 import {
@@ -16,6 +15,7 @@ import {
 import {
   beginFirestoreTransaction,
   commitFirestoreTransaction,
+  formatSafeErrorDetail,
   fromFirestoreDoc,
   getFirestoreDbBase,
   getFirestoreDocRest,
@@ -1253,8 +1253,28 @@ export async function handleMarketingGenerateImage(
       performedByEmail: user.email,
       startedAt,
     });
-    if (!gate.allowed) {
+    if (!gate.allowed || !gate.quota) {
       return { status: gate.status ?? 429, data: { error: gate.error } };
+    }
+
+    if (!gate.quota.allowPaidProviders) {
+      await writeAiUsageLogRest({
+        idToken: user.idToken,
+        providerId: 'gemini',
+        modelId: 'gemini-3.1-flash-lite-image',
+        phase: 'edit',
+        status: 'blocked_cost_control',
+        durationMs: Date.now() - startedAt,
+        pricingMode: 'free_quota_limited',
+        note: 'Sem quota gratuita de imagem — bloqueado sem billing.',
+        errorMessage: 'HTTP 429: modelo de imagem Gemini sem quota gratuita disponível.',
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      });
+      return {
+        status: 429,
+        data: { error: 'Sem quota gratuita de imagem — bloqueado sem billing.' },
+      };
     }
 
     const allowedFormats = new Set(['square_1080', 'story_1080_1920', 'landscape_1200_628']);
@@ -1311,13 +1331,13 @@ export async function handleMarketingGenerateImage(
 
 export async function handleStudioProviders(user: VerifiedUser): Promise<ApiActionResult> {
   try {
-    const data = await listStudioCapabilities(user.idToken);
+    const data = await listStudioCapabilitiesSafe(user.idToken);
     return { status: 200, data };
   } catch (error) {
-    const msg =
-      error instanceof Error ? error.message : 'Erro ao listar providers do estúdio.';
-    const status = error instanceof StudioQuotaUnavailableError ? 503 : 500;
-    return { status, data: { error: msg } };
+    return {
+      status: 500,
+      data: { error: formatSafeErrorDetail(error) },
+    };
   }
 }
 
@@ -1336,6 +1356,36 @@ export async function handleStudioProvidersHealth(
   const adapter = findAdapter(providerId, modelId);
   if (!adapter) {
     return { status: 404, data: { error: 'Provider ou modelo não encontrado no registo.' } };
+  }
+
+  if (adapter.quotaBlockedReason) {
+    const gate = await enforceStudioQuotaGate({
+      idToken: user.idToken,
+      providerId: adapter.providerId,
+      modelId: adapter.modelId,
+      phase: 'health_check',
+      pricingMode: adapter.pricingMode,
+      performedByUid: user.uid,
+      performedByEmail: user.email,
+      startedAt,
+    });
+    if (!gate.allowed || !gate.quota) {
+      return { status: gate.status ?? 429, data: { error: gate.error } };
+    }
+    if (!gate.quota.allowPaidProviders) {
+      return {
+        status: 200,
+        data: {
+          ok: false,
+          providerId: adapter.providerId,
+          modelId: adapter.modelId,
+          configured: adapter.isConfigured(),
+          statusCode: 429,
+          durationMs: 0,
+          message: adapter.quotaBlockedReason,
+        },
+      };
+    }
   }
 
   const willCallExternalProvider =
@@ -1557,11 +1607,26 @@ export async function handleStudioEdit(
     }
 
     if (capability.availability === 'quota_exhausted') {
+      const reason =
+        adapter.quotaBlockedReason && !gate.quota.allowPaidProviders
+          ? adapter.quotaBlockedReason
+          : `Quota mensal gratuita esgotada (${gate.monthlyUsed ?? gate.quota.monthlyLimit}/${gate.quota.monthlyLimit}). Sem fallback pago.`;
+      await writeAiUsageLogRest({
+        idToken: user.idToken,
+        providerId: adapter.providerId,
+        modelId: adapter.modelId,
+        phase: 'edit',
+        status: 'blocked_cost_control',
+        durationMs: Date.now() - startedAt,
+        pricingMode: adapter.pricingMode,
+        note: reason,
+        errorMessage: reason,
+        performedByUid: user.uid,
+        performedByEmail: user.email,
+      });
       return {
         status: 429,
-        data: {
-          error: `Quota mensal gratuita esgotada (${gate.monthlyUsed ?? gate.quota.monthlyLimit}/${gate.quota.monthlyLimit}). Sem fallback pago.`,
-        },
+        data: { error: reason },
       };
     }
 
