@@ -7,11 +7,11 @@ import {
   Download,
   Eye,
   EyeOff,
+  Images,
   Lock,
   Rocket,
   Save,
   Sparkles,
-  Upload,
 } from 'lucide-react';
 import { BrandLogoSvg, downloadSvgById, type LogoVariant } from '../../assets/BrandLogos';
 import {
@@ -27,7 +27,6 @@ import {
   publishBrandIdentityToStoreAdmin,
   saveBrandIdentityDraftAdmin,
 } from '../../services/boutiqueService';
-import { uploadBoutiqueImage } from '../../services/storageService';
 import type {
   BrandIdentityDraft,
   HeroSlideConfig,
@@ -37,6 +36,11 @@ import type {
 } from '../../types';
 import { formatFirestoreTimestamp } from '../../utils/formatters';
 import { SafeImage } from '../SafeImage';
+import {
+  AssetLibraryPickerModal,
+  type AssetPickerOption,
+} from './AssetLibraryPickerModal';
+import { WhatsAppNewPhotosNotice } from './WhatsAppNewPhotosNotice';
 
 interface AdminVisualIdentityTabProps {
   storeSettings: StoreSettings | null;
@@ -139,7 +143,11 @@ export function AdminVisualIdentityTab({
   const [loadingDraft, setLoadingDraft] = useState(true);
   const [savingDraft, setSavingDraft] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<
+    | { type: 'banner'; slot: 'desktop' | 'mobile' | 'promo' }
+    | { type: 'slide'; slideIndex: number; viewport: 'desktop' | 'mobile' }
+    | null
+  >(null);
   const [expandedSlideId, setExpandedSlideId] = useState<string>(DEFAULT_HERO_SLIDES[0].id);
 
   useEffect(() => {
@@ -180,33 +188,16 @@ export function AdminVisualIdentityTab({
     };
   }, [storeSettings?.publishedHeroSlides]);
 
-  const handleUploadBanner = async (
-    slot: 'desktop' | 'mobile' | 'promo',
-    e: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      pushToast({
-        type: 'error',
-        title: 'Imagem demasiado grande',
-        description: 'Utilize uma imagem até 4 MB.',
-      });
-      return;
-    }
-    setUploadingSlot(slot);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Erro ao ler ficheiro.'));
-        reader.readAsDataURL(file);
-      });
-      const url = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: `identidade-${slot}`,
-      });
+  const editorialPickerOptions: AssetPickerOption[] = EDITORIAL_CAMPAIGN_ASSETS.map((a) => ({
+    url: a.imageUrl,
+    label: a.title,
+    badge: a.aspect,
+  }));
+
+  const handleSelectPickerAsset = (url: string) => {
+    if (!pickerTarget) return;
+    if (pickerTarget.type === 'banner') {
+      const slot = pickerTarget.slot;
       setDraft((prev) => ({
         ...prev,
         heroBannerDesktopUrl: slot === 'desktop' ? url : prev.heroBannerDesktopUrl,
@@ -215,17 +206,22 @@ export function AdminVisualIdentityTab({
       }));
       pushToast({
         type: 'info',
-        title: 'Banner carregado no rascunho privado',
+        title: 'Banner selecionado da Biblioteca no rascunho privado',
         description: 'Ainda não está visível na loja pública até publicar.',
       });
-    } catch (error) {
+    } else {
+      const { slideIndex, viewport } = pickerTarget;
+      updateHeroSlide(
+        slideIndex,
+        viewport === 'desktop'
+          ? { desktopImageUrl: url, status: 'draft', publishedToStore: false }
+          : { mobileImageUrl: url, status: 'draft', publishedToStore: false },
+      );
       pushToast({
-        type: 'error',
-        title: 'Erro no upload do banner',
-        description: error instanceof Error ? error.message : 'Erro desconhecido.',
+        type: 'info',
+        title: `Fotografia ${viewport} selecionada no rascunho`,
+        description: 'Publique quando estiver pronta para substituir o slide ativo na loja.',
       });
-    } finally {
-      setUploadingSlot(null);
     }
   };
 
@@ -253,56 +249,6 @@ export function AdminVisualIdentityTab({
     });
   };
 
-  const handleUploadSlideImage = async (
-    slideIndex: number,
-    viewport: 'desktop' | 'mobile',
-    e: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      pushToast({
-        type: 'error',
-        title: 'Imagem demasiado grande',
-        description: 'Utilize uma imagem até 4 MB.',
-      });
-      return;
-    }
-    const slotKey = `slide-${slideIndex}-${viewport}`;
-    setUploadingSlot(slotKey);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Erro ao ler ficheiro.'));
-        reader.readAsDataURL(file);
-      });
-      const url = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: `hero-slide-${slideIndex + 1}-${viewport}`,
-      });
-      updateHeroSlide(
-        slideIndex,
-        viewport === 'desktop'
-          ? { desktopImageUrl: url, status: 'draft', publishedToStore: false }
-          : { mobileImageUrl: url, status: 'draft', publishedToStore: false },
-      );
-      pushToast({
-        type: 'info',
-        title: `Fotografia ${viewport} atualizada no rascunho`,
-        description: 'Publique quando estiver pronta para substituir o slide ativo na loja.',
-      });
-    } catch (error) {
-      pushToast({
-        type: 'error',
-        title: 'Erro no upload do slide',
-        description: error instanceof Error ? error.message : 'Erro desconhecido.',
-      });
-    } finally {
-      setUploadingSlot(null);
-    }
-  };
 
   const handleSaveDraft = async () => {
     setSavingDraft(true);
@@ -524,20 +470,19 @@ export function AdminVisualIdentityTab({
               </div>
               <div className="p-4 flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[#11100F]">{item.title}</p>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] bg-white text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer shrink-0">
-                  <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-                  <span>{uploadingSlot === item.slot ? 'A enviar...' : 'Substituir'}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => void handleUploadBanner(item.slot, e)}
-                    className="hidden"
-                  />
-                </label>
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget({ type: 'banner', slot: item.slot })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] bg-white text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] shrink-0"
+                >
+                  <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                  <span>Biblioteca</span>
+                </button>
               </div>
             </div>
           ))}
         </div>
+        <WhatsAppNewPhotosNotice compact contextLabel="banner da loja" />
 
         {/* Editor de Slides da Hero Cinematográfica (Rascunho -> Aprovação -> Loja Pública) */}
         <div className="pt-4 border-t border-[#FAF5EF] space-y-4">
@@ -743,20 +688,16 @@ export function AdminVisualIdentityTab({
                               Imagem Desktop (16:9)
                             </span>
                           </div>
-                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer shrink-0">
-                            <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-                            <span>
-                              {uploadingSlot === `slide-${idx}-desktop`
-                                ? 'A enviar...'
-                                : 'Alterar'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              onChange={(e) => void handleUploadSlideImage(idx, 'desktop', e)}
-                              className="hidden"
-                            />
-                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPickerTarget({ type: 'slide', slideIndex: idx, viewport: 'desktop' })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] shrink-0"
+                          >
+                            <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                            <span>Biblioteca</span>
+                          </button>
                         </div>
 
                         <div className="bg-white border border-[#EBD5C1] rounded-lg p-3 flex items-center justify-between gap-3">
@@ -772,20 +713,16 @@ export function AdminVisualIdentityTab({
                               Imagem Mobile (9:16)
                             </span>
                           </div>
-                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer shrink-0">
-                            <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-                            <span>
-                              {uploadingSlot === `slide-${idx}-mobile`
-                                ? 'A enviar...'
-                                : 'Alterar'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              onChange={(e) => void handleUploadSlideImage(idx, 'mobile', e)}
-                              className="hidden"
-                            />
-                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPickerTarget({ type: 'slide', slideIndex: idx, viewport: 'mobile' })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-[11px] font-semibold text-[#11100F] hover:bg-[#FAF5EF] shrink-0"
+                          >
+                            <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                            <span>Biblioteca</span>
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -941,6 +878,13 @@ export function AdminVisualIdentityTab({
           ))}
         </div>
       </section>
+      <AssetLibraryPickerModal
+        open={pickerTarget !== null}
+        title="Selecionar Imagem da Biblioteca"
+        extraOptions={editorialPickerOptions}
+        onSelect={(url) => handleSelectPickerAsset(url)}
+        onClose={() => setPickerTarget(null)}
+      />
     </div>
   );
 }

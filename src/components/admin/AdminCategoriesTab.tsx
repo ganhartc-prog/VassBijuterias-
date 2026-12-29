@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
-import { FolderKanban, Save, Trash2, Upload } from 'lucide-react';
+import { FolderKanban, Images, Save, Trash2 } from 'lucide-react';
 import { VISUAL_ASSETS } from '../../config/brand';
+import { VASS_STUDIO_PHOTO_ASSETS } from '../../config/vassStudioAssets';
 import { useToast } from '../../contexts/ToastContext';
 import { removeCategory, upsertCategory } from '../../services/boutiqueService';
-import { uploadBoutiqueImage } from '../../services/storageService';
 import type { Category, StorageProvider } from '../../types';
 import { SafeImage } from '../SafeImage';
+import {
+  AssetLibraryPickerModal,
+  type AssetPickerOption,
+} from './AssetLibraryPickerModal';
+import { WhatsAppNewPhotosNotice } from './WhatsAppNewPhotosNotice';
 
 interface AdminCategoriesTabProps {
   categories: Category[];
@@ -13,7 +18,7 @@ interface AdminCategoriesTabProps {
   onReloadCatalog: () => Promise<void>;
 }
 
-const CATEGORY_PRESET_IMAGES = [
+const CATEGORY_EDITORIAL_OPTIONS: AssetPickerOption[] = [
   { label: 'Brincos em Pedestal', url: VISUAL_ASSETS.earringsPedestal },
   { label: 'Colares em Seda', url: VISUAL_ASSETS.catColares },
   { label: 'Pulseiras & Cinco Esferas', url: VISUAL_ASSETS.braceletsRings },
@@ -24,9 +29,13 @@ const CATEGORY_PRESET_IMAGES = [
   { label: 'Promoções & Embalagem', url: VISUAL_ASSETS.bannerPromocoes },
 ];
 
+const CATEGORY_PRESET_IMAGES = [
+  ...VASS_STUDIO_PHOTO_ASSETS.map((a) => ({ label: a.label, url: a.url })),
+  ...CATEGORY_EDITORIAL_OPTIONS,
+];
+
 export function AdminCategoriesTab({
   categories,
-  storageProvider,
   onReloadCatalog,
 }: AdminCategoriesTabProps) {
   const { pushToast } = useToast();
@@ -37,7 +46,7 @@ export function AdminCategoriesTab({
   const [catOrder, setCatOrder] = useState(String(categories.length + 1));
   const [catImageUrl, setCatImageUrl] = useState<string>(VISUAL_ASSETS.earringsPedestal);
   const [catActive, setCatActive] = useState(true);
-  const [uploadingCatImg, setUploadingCatImg] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [savingCategory, setSavingCategory] = useState(false);
   const [categoryToDelete, setCategoryToDelete] = useState<Category | null>(null);
   const [deletingCategory, setDeletingCategory] = useState(false);
@@ -60,39 +69,6 @@ export function AdminCategoriesTab({
     setCatActive(cat.active);
   };
 
-  const handleCategoryImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 3.5 * 1024 * 1024) {
-      pushToast({
-        type: 'error',
-        title: 'Imagem demasiado grande',
-        description: 'Utilize uma imagem até 3.5 MB.',
-      });
-      return;
-    }
-    setUploadingCatImg(true);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
-        reader.readAsDataURL(file);
-      });
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: 'categoria',
-      });
-      setCatImageUrl(uploadedUrl);
-      pushToast({ type: 'success', title: 'Imagem da categoria carregada' });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Erro ao carregar imagem.';
-      pushToast({ type: 'error', title: 'Falha no upload', description: msg });
-    } finally {
-      setUploadingCatImg(false);
-    }
-  };
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,18 +207,17 @@ export function AdminCategoriesTab({
                     <option value={catImageUrl}>Fotografia carregada</option>
                   )}
                 </select>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-xs font-medium text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer">
-                  <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-                  <span>{uploadingCatImg ? 'A carregar...' : 'Carregar foto própria'}</span>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => void handleCategoryImageUpload(e)}
-                    className="hidden"
-                  />
-                </label>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C49343] text-xs font-medium text-[#11100F] hover:bg-[#FAF5EF]"
+                >
+                  <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                  <span>Selecionar da Biblioteca</span>
+                </button>
               </div>
             </div>
+            <WhatsAppNewPhotosNotice compact contextLabel={catName || 'categoria'} />
           </div>
 
           <label className="inline-flex items-center gap-2 text-xs text-[#50382D] cursor-pointer">
@@ -365,6 +340,14 @@ export function AdminCategoriesTab({
           </div>
         </div>
       )}
+      <AssetLibraryPickerModal
+        open={pickerOpen}
+        title="Selecionar Fotografia da Categoria"
+        selectedUrl={catImageUrl}
+        extraOptions={CATEGORY_EDITORIAL_OPTIONS}
+        onSelect={(url) => setCatImageUrl(url)}
+        onClose={() => setPickerOpen(false)}
+      />
     </div>
   );
 }

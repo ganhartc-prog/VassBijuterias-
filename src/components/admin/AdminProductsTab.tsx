@@ -2,23 +2,25 @@ import React, { useMemo, useState } from 'react';
 import {
   Copy,
   Database,
+  Images,
   PackagePlus,
   Plus,
   Save,
   Search,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { VISUAL_ASSETS } from '../../config/brand';
-import { REAL_EARRING_MODELS } from '../../config/realProductCatalog';
+import {
+  VASS_STUDIO_PHOTO_ASSETS,
+  VASS_STUDIO_PRODUCT_SPECS,
+} from '../../config/vassStudioAssets';
 import { useToast } from '../../contexts/ToastContext';
 import {
   removeProduct,
   seedInitialCatalogAdmin,
   upsertProduct,
 } from '../../services/boutiqueService';
-import { uploadBoutiqueImage } from '../../services/storageService';
 import type { Category, Product, StorageProvider } from '../../types';
 import {
   formatKz,
@@ -28,6 +30,11 @@ import {
 } from '../../utils/formatters';
 import { SafeImage } from '../SafeImage';
 import { AdminSeedConfirmModal } from './AdminSeedConfirmModal';
+import {
+  AssetLibraryPickerModal,
+  type AssetPickerOption,
+} from './AssetLibraryPickerModal';
+import { WhatsAppNewPhotosNotice } from './WhatsAppNewPhotosNotice';
 
 interface AdminProductsTabProps {
   categories: Category[];
@@ -40,15 +47,7 @@ interface AdminProductsTabProps {
   onJumpToStock: (productId: string) => void;
 }
 
-const PRESET_STUDIO_IMAGES = [
-  { label: 'Real MOD-01 · Brincos Discos Duplos Dourados', url: VISUAL_ASSETS.realEarring01Front },
-  { label: 'Real MOD-01 · Discos Duplos (Ângulo Secundário)', url: VISUAL_ASSETS.realEarring01Alt },
-  { label: 'Real MOD-02 · Brincos Esfera & Gaiola Dourada', url: VISUAL_ASSETS.realEarring02Studio },
-  { label: 'Real MOD-03 · Brincos Aro Trançado Esmeralda', url: VISUAL_ASSETS.realEarring03Studio },
-  { label: 'Real MOD-04 · Brincos Gota Dourada Espelhada', url: VISUAL_ASSETS.realEarring04Studio },
-  { label: 'Real MOD-05 · Argolas Ovais Tubulares Douradas', url: VISUAL_ASSETS.realEarring05Studio },
-  { label: 'Real MOD-06 · Meias Argolas Duplas Caneladas', url: VISUAL_ASSETS.realEarring06Studio },
-  { label: 'Real MOD-07 · Brincos Orgânicos Creme & Esfera', url: VISUAL_ASSETS.realEarring07Studio },
+const EDITORIAL_PRESET_IMAGES: AssetPickerOption[] = [
   { label: 'Editorial · Brincos em Pedestal Travertino', url: VISUAL_ASSETS.earringsPedestal },
   { label: 'Editorial · Colares sobre Seda Champagne', url: VISUAL_ASSETS.catColares },
   { label: 'Editorial · Pulseira Cinco Esferas & Argolas', url: VISUAL_ASSETS.braceletsRings },
@@ -59,12 +58,24 @@ const PRESET_STUDIO_IMAGES = [
   { label: 'Editorial · Embalagem & Caixa Champagne', url: VISUAL_ASSETS.packagingChampagne },
 ];
 
+const PRESET_STUDIO_IMAGES = [
+  ...VASS_STUDIO_PHOTO_ASSETS.map((a) => ({ label: a.label, url: a.url })),
+  { label: 'Legado MOD-01 · Brincos Discos Duplos Dourados', url: VISUAL_ASSETS.realEarring01Front },
+  { label: 'Legado MOD-01 · Discos Duplos (Ângulo Secundário)', url: VISUAL_ASSETS.realEarring01Alt },
+  { label: 'Legado MOD-02 · Brincos Esfera & Gaiola Dourada', url: VISUAL_ASSETS.realEarring02Studio },
+  { label: 'Legado MOD-03 · Brincos Aro Trançado Esmeralda', url: VISUAL_ASSETS.realEarring03Studio },
+  { label: 'Legado MOD-04 · Brincos Gota Dourada Espelhada', url: VISUAL_ASSETS.realEarring04Studio },
+  { label: 'Legado MOD-05 · Argolas Ovais Tubulares Douradas', url: VISUAL_ASSETS.realEarring05Studio },
+  { label: 'Legado MOD-06 · Meias Argolas Duplas Caneladas', url: VISUAL_ASSETS.realEarring06Studio },
+  { label: 'Legado MOD-07 · Brincos Orgânicos Creme & Esfera', url: VISUAL_ASSETS.realEarring07Studio },
+  ...EDITORIAL_PRESET_IMAGES,
+];
+
 export function AdminProductsTab({
   categories,
   products,
   isUsingLiveFirestore,
   hasFirestoreCategories = true,
-  storageProvider,
   lowStockThreshold,
   onReloadCatalog,
   onJumpToStock,
@@ -91,7 +102,7 @@ export function AdminProductsTab({
   const [active, setActive] = useState(false);
 
   const [savingProduct, setSavingProduct] = useState(false);
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [assetPickerTarget, setAssetPickerTarget] = useState<'primary' | 'gallery' | null>(null);
   const [seeding, setSeeding] = useState(false);
   const [seedModalOpen, setSeedModalOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -158,47 +169,13 @@ export function AdminProductsTab({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleImageFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    target: 'primary' | 'gallery',
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 3.5 * 1024 * 1024) {
-      pushToast({
-        type: 'error',
-        title: 'Imagem demasiado grande',
-        description: 'Escolha um ficheiro JPEG, PNG ou WebP até 3.5 MB.',
-      });
-      return;
-    }
-    setUploadingImage(true);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Falha ao ler ficheiro.'));
-        reader.readAsDataURL(file);
-      });
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: 'produto',
-      });
-      if (target === 'primary') {
-        setImageUrl(uploadedUrl);
-      } else {
-        setGalleryUrls((prev) => Array.from(new Set([...prev, uploadedUrl])).slice(0, 4));
-      }
-      pushToast({ type: 'success', title: 'Fotografia carregada' });
-    } catch (error) {
-      pushToast({
-        type: 'error',
-        title: 'Falha no carregamento',
-        description: error instanceof Error ? error.message : 'Erro ao carregar imagem.',
-      });
-    } finally {
-      setUploadingImage(false);
+  const handleSelectAssetFromLibrary = (url: string) => {
+    if (assetPickerTarget === 'gallery') {
+      setGalleryUrls((prev) => Array.from(new Set([...prev, url])).slice(0, 4));
+      pushToast({ type: 'success', title: 'Foto adicional adicionada da Biblioteca' });
+    } else {
+      setImageUrl(url);
+      pushToast({ type: 'success', title: 'Foto principal selecionada da Biblioteca' });
     }
   };
 
@@ -379,10 +356,10 @@ export function AdminProductsTab({
   );
   const missingSeedModelsCount = useMemo(
     () =>
-      REAL_EARRING_MODELS.filter(
-        (m) =>
-          !existingProductIds.has(m.suggestedProductId) &&
-          !existingProductSkus.has(`VA-${m.modelCode}`.toUpperCase()),
+      VASS_STUDIO_PRODUCT_SPECS.filter(
+        (spec) =>
+          !existingProductIds.has(spec.id) &&
+          !existingProductSkus.has(spec.sku.toUpperCase()),
       ).length,
     [existingProductIds, existingProductSkus],
   );
@@ -401,13 +378,13 @@ export function AdminProductsTab({
           ? `${result.createdCategories} categoria(s) criada(s)`
           : `${result.skippedCategories} categoria(s) já existente(s)`,
         result.createdProducts > 0
-          ? `${result.createdProducts} modelo(s) real(is) criado(s) como oculto(s)`
-          : `${result.skippedProducts} modelo(s) real(is) já existente(s)`,
+          ? `${result.createdProducts} peça(s) VASS criada(s) como oculta(s)`
+          : `${result.skippedProducts} peça(s) VASS já existente(s)`,
         result.createdSettings ? 'definições gerais criadas' : 'definições preservadas',
       ].join(' · ');
       pushToast({
         type: 'success',
-        title: 'Catálogo base inicializado',
+        title: 'Catálogo VASS inicializado',
         description: summary,
       });
     } catch (error) {
@@ -467,8 +444,8 @@ export function AdminProductsTab({
             <span>
               {seeding
                 ? 'A gravar...'
-                : missingSeedModelsCount > 0 && isUsingLiveFirestore
-                  ? `Inicializar Modelos em Falta (${missingSeedModelsCount})`
+                : missingSeedModelsCount > 0
+                  ? `Inicializar Peças VASS (${missingSeedModelsCount})`
                   : 'Inicializar Catálogo Base'}
             </span>
           </button>
@@ -667,28 +644,26 @@ export function AdminProductsTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#C49343] text-xs font-medium text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-                <span>{uploadingImage ? 'A carregar...' : 'Carregar foto principal'}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleImageFileUpload(e, 'primary')}
-                  className="hidden"
-                />
-              </label>
+              <button
+                type="button"
+                onClick={() => setAssetPickerTarget('primary')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#C49343] text-xs font-medium text-[#11100F] hover:bg-[#FAF5EF]"
+              >
+                <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                <span>Selecionar da Biblioteca</span>
+              </button>
 
-              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#EBD5C1] text-xs font-medium text-[#50382D] hover:text-[#11100F] cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setAssetPickerTarget('gallery')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#EBD5C1] text-xs font-medium text-[#50382D] hover:text-[#11100F] hover:bg-[#FAF5EF]"
+              >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Foto adicional</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleImageFileUpload(e, 'gallery')}
-                  className="hidden"
-                />
-              </label>
+                <span>Foto adicional da Biblioteca</span>
+              </button>
             </div>
+
+            <WhatsAppNewPhotosNotice compact contextLabel={sku || name || 'produto'} />
 
             <div className="flex items-center gap-2">
               <input
@@ -1020,6 +995,18 @@ export function AdminProductsTab({
           </div>
         </div>
       )}
+      <AssetLibraryPickerModal
+        open={assetPickerTarget !== null}
+        title={
+          assetPickerTarget === 'gallery'
+            ? 'Adicionar Foto Adicional da Biblioteca'
+            : 'Selecionar Fotografia Principal da Biblioteca'
+        }
+        selectedUrl={assetPickerTarget === 'primary' ? imageUrl : undefined}
+        extraOptions={EDITORIAL_PRESET_IMAGES}
+        onSelect={handleSelectAssetFromLibrary}
+        onClose={() => setAssetPickerTarget(null)}
+      />
       <AdminSeedConfirmModal
         open={seedModalOpen}
         loading={seeding}

@@ -562,35 +562,17 @@ export function AdminSettingsAndProfileTab({
             <p className="text-xs font-semibold uppercase tracking-wider text-[#50382D]">
               Armazenamento de Fotografias
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setStorageProvider('local_server')}
-                className={`p-3.5 rounded-xl border text-left transition-colors ${
-                  storageProvider === 'local_server'
-                    ? 'border-[#C49343] bg-[#FAF5EF]'
-                    : 'border-[#EBD5C1] bg-white'
-                }`}
-              >
-                <p className="text-sm font-semibold text-[#11100F]">Servidor Boutique</p>
-                <p className="text-xs text-[#50382D] mt-0.5">
-                  Armazenamento direto e rápido em /uploads.
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStorageProvider('firebase_storage')}
-                className={`p-3.5 rounded-xl border text-left transition-colors ${
-                  storageProvider === 'firebase_storage'
-                    ? 'border-[#C49343] bg-[#FAF5EF]'
-                    : 'border-[#EBD5C1] bg-white'
-                }`}
-              >
-                <p className="text-sm font-semibold text-[#11100F]">Firebase Cloud Storage</p>
-                <p className="text-xs text-[#50382D] mt-0.5">
-                  Bucket cloud configurado no projeto Firebase.
-                </p>
-              </button>
+            <div className="p-4 rounded-xl border border-[#C49343] bg-[#FAF5EF] space-y-1.5">
+              <p className="text-sm font-semibold text-[#11100F]">
+                Assets Incluídos no Cloudflare (Gratuito · 0 Kz)
+              </p>
+              <p className="text-xs text-[#50382D]">
+                Firebase Cloud Storage (plano Blaze pago) está desativado. As fotografias de estúdio
+                (VASS-001..007) são servidas diretamente pelo Cloudflare.
+              </p>
+              <p className="text-xs font-medium text-[#11100F] pt-1">
+                Fotos novas: enviar por WhatsApp para tratamento e publicação.
+              </p>
             </div>
           </div>
         </div>

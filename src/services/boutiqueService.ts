@@ -15,13 +15,13 @@ import {
 } from 'firebase/firestore';
 import { getApiUrl } from '../config/api';
 import {
-  ADMIN_TEMPLATE_PRODUCTS,
   BRAND_INFO,
   DEFAULT_HERO_SLIDES,
   DELIVERY_ZONES,
   INITIAL_CATEGORIES,
   VISUAL_ASSETS,
 } from '../config/brand';
+import { buildVassStudioSeedProducts } from '../config/vassStudioAssets';
 import { auth, db } from '../config/firebase';
 import { handleFirestoreError, OperationType } from '../security/firestoreErrors';
 import type {
@@ -320,8 +320,9 @@ export interface SeedCatalogResult {
 
 /**
  * Ação explícita e IDEMPOTENTE da administração para inicializar apenas os documentos
- * em falta no Firestore (categorias base, modelos reais MOD-01..MOD-07 ocultos e definições
- * gerais). Nunca sobrescreve documentos existentes nem inventa preços ou stock.
+ * em falta no Firestore (categorias base, as 7 peças reais de estúdio VASS-001..VASS-007
+ * ocultas sem preço/stock inventados e definições gerais).
+ * Nunca sobrescreve nem apaga peças existentes (incluindo MOD-01..MOD-07 já em produção).
  */
 export async function seedInitialCatalogAdmin(): Promise<SeedCatalogResult> {
   let activePath = 'categories';
@@ -369,7 +370,8 @@ export async function seedInitialCatalogAdmin(): Promise<SeedCatalogResult> {
       targetPaths.push(`categories/${cat.id}`);
     }
 
-    for (const prod of ADMIN_TEMPLATE_PRODUCTS) {
+    const vassStudioProducts = buildVassStudioSeedProducts();
+    for (const prod of vassStudioProducts) {
       const normalizedSku = (prod.sku || '').trim().toUpperCase();
       if (existingProdIds.has(prod.id) || (normalizedSku && existingProdSkus.has(normalizedSku))) {
         skippedProducts += 1;

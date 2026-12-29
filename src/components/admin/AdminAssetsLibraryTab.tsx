@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  Copy,
   Eye,
   EyeOff,
+  Images,
   Link2,
   Plus,
   Trash2,
-  Upload,
   XCircle,
 } from 'lucide-react';
-import { VISUAL_ASSETS } from '../../config/brand';
+import {
+  VASS_STUDIO_PHOTO_ASSETS,
+  type VassStudioPhotoAsset,
+} from '../../config/vassStudioAssets';
 import { useToast } from '../../contexts/ToastContext';
 import {
   associateApprovedImageToProductAdmin,
@@ -19,7 +23,6 @@ import {
   updateBrandAssetStatusAdmin,
   upsertBrandAssetAdmin,
 } from '../../services/boutiqueService';
-import { uploadBoutiqueImage } from '../../services/storageService';
 import type {
   AssetApprovalStatus,
   BrandAsset,
@@ -30,6 +33,8 @@ import type {
 } from '../../types';
 import { formatFirestoreTimestamp } from '../../utils/formatters';
 import { SafeImage } from '../SafeImage';
+import { AssetLibraryPickerModal } from './AssetLibraryPickerModal';
+import { WhatsAppNewPhotosNotice } from './WhatsAppNewPhotosNotice';
 
 interface AdminAssetsLibraryTabProps {
   products: Product[];
@@ -48,7 +53,6 @@ const KIND_LABELS: Record<BrandAssetKind, string> = {
 
 export function AdminAssetsLibraryTab({
   products,
-  storageProvider,
   onReloadCatalog,
 }: AdminAssetsLibraryTabProps) {
   const { pushToast } = useToast();
@@ -60,9 +64,9 @@ export function AdminAssetsLibraryTab({
 
   const [newTitle, setNewTitle] = useState('');
   const [newKind, setNewKind] = useState<BrandAssetKind>('product_photo');
-  const [newImageUrl, setNewImageUrl] = useState<string>(VISUAL_ASSETS.earringsPedestal);
+  const [newImageUrl, setNewImageUrl] = useState<string>(VASS_STUDIO_PHOTO_ASSETS[0].url);
   const [newNotes, setNewNotes] = useState('');
-  const [uploading, setUploading] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [creating, setCreating] = useState(false);
 
   const [targetProductByAsset, setTargetProductByAsset] = useState<Record<string, string>>({});
@@ -97,36 +101,48 @@ export function AdminAssetsLibraryTab({
     return assets.filter((a) => a.status === statusFilter);
   }, [assets, statusFilter]);
 
-  const handleUploadNewAsset = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      pushToast({ type: 'error', title: 'Imagem até 4 MB apenas.' });
+  const handleAssociateStudioAssetToProduct = async (
+    studioAsset: VassStudioPhotoAsset,
+    productId: string,
+  ) => {
+    if (!productId) {
+      pushToast({ type: 'error', title: 'Selecione um produto do catálogo.' });
       return;
     }
-    setUploading(true);
+    setBusyAssetId(studioAsset.id);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Erro ao ler ficheiro.'));
-        reader.readAsDataURL(file);
+      await associateApprovedImageToProductAdmin({
+        productId,
+        imageUrl: studioAsset.url,
+        title: `${studioAsset.code} · ${studioAsset.title}`,
+        setAsPrimary: studioAsset.role === 'primary',
       });
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: 'asset',
+      await onReloadCatalog();
+      pushToast({
+        type: 'success',
+        title: `${studioAsset.code} aplicado ao produto`,
+        description:
+          studioAsset.role === 'primary'
+            ? 'Definido como fotografia principal (servida gratuitamente pelo Cloudflare).'
+            : 'Adicionado como segundo ângulo na galeria do produto.',
       });
-      setNewImageUrl(uploadedUrl);
-      pushToast({ type: 'success', title: 'Imagem carregada para novo rascunho de asset' });
     } catch (error) {
       pushToast({
         type: 'error',
-        title: 'Erro no upload',
+        title: 'Erro ao associar foto ao produto',
         description: error instanceof Error ? error.message : 'Erro desconhecido.',
       });
     } finally {
-      setUploading(false);
+      setBusyAssetId(null);
+    }
+  };
+
+  const handleCopyAssetUrl = async (url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      pushToast({ type: 'info', title: 'Caminho copiado', description: `${label}: ${url}` });
+    } catch {
+      pushToast({ type: 'info', title: 'Caminho do asset', description: url });
     }
   };
 
@@ -253,6 +269,129 @@ export function AdminAssetsLibraryTab({
 
   return (
     <div className="space-y-8">
+      <WhatsAppNewPhotosNotice />
+
+      {/* 8 Fotografias Profissionais de Estúdio VASS-001..007 incluídas na app */}
+      <section className="bg-white border border-[#EBD5C1] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#FAF5EF] pb-3">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-[#11100F] inline-flex items-center gap-2">
+              <Images className="w-5 h-5 text-[#C49343]" />
+              <span>Biblioteca de Estúdio Incluída ({VASS_STUDIO_PHOTO_ASSETS.length} fotos)</span>
+            </h2>
+            <p className="text-xs text-[#50382D] mt-0.5">
+              VASS-001 a VASS-007 (discos duplos com 2 ângulos) — incluídas diretamente no Cloudflare
+              (0 Kz, sem Firebase Storage).
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {VASS_STUDIO_PHOTO_ASSETS.map((studioAsset) => {
+            const busy = busyAssetId === studioAsset.id;
+            const matchedProduct = products.find(
+              (p) => (p.sku ?? '').toUpperCase() === studioAsset.code,
+            );
+            const selectedPid =
+              targetProductByAsset[studioAsset.id] || matchedProduct?.id || products[0]?.id || '';
+
+            return (
+              <div
+                key={studioAsset.id}
+                className="border border-[#EBD5C1] rounded-xl overflow-hidden bg-[#FAF5EF]/40 flex flex-col justify-between"
+              >
+                <div className="relative aspect-[3/4] bg-[#FAF5EF] overflow-hidden">
+                  <SafeImage
+                    src={studioAsset.url}
+                    alt={studioAsset.alt}
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#11100F]/85 text-[#E5BD70] text-[10px] font-mono font-semibold">
+                    {studioAsset.code}
+                  </span>
+                  <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-white/95 text-[#50382D] text-[10px] font-semibold border border-[#EBD5C1]">
+                    {studioAsset.role === 'secondary_angle' ? '2º ângulo' : 'Principal'}
+                  </span>
+                </div>
+
+                <div className="p-3 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <p className="text-[10px] font-semibold text-[#9A6B22]">
+                      {studioAsset.categoryName}
+                    </p>
+                    <p className="text-xs font-semibold text-[#11100F] leading-snug">
+                      {studioAsset.title}
+                    </p>
+                    <p className="text-[10px] font-mono text-[#50382D] truncate">
+                      {studioAsset.filename}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAssetUrl(studioAsset.url, studioAsset.code)}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EBD5C1] bg-white text-[11px] font-medium text-[#50382D] hover:text-[#11100F] flex-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copiar URL</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewTitle(`${studioAsset.code} · ${studioAsset.title}`);
+                        setNewImageUrl(studioAsset.url);
+                        setNewKind('product_photo');
+                        setNewNotes(studioAsset.notes);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#C49343]/60 bg-white text-[11px] font-medium text-[#11100F] hover:bg-[#FAF5EF]"
+                    >
+                      Usar
+                    </button>
+                  </div>
+
+                  {products.length > 0 && (
+                    <div className="pt-2 border-t border-[#EBD5C1]/60 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={selectedPid}
+                          onChange={(e) =>
+                            setTargetProductByAsset((prev) => ({
+                              ...prev,
+                              [studioAsset.id]: e.target.value,
+                            }))
+                          }
+                          aria-label={`Escolher produto para ${studioAsset.code}`}
+                          className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-white border border-[#EBD5C1] text-[10px]"
+                        >
+                          {products.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.sku ? `${p.sku} · ` : ''}
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={busy || !selectedPid}
+                          onClick={() =>
+                            void handleAssociateStudioAssetToProduct(studioAsset, selectedPid)
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#11100F] text-white text-[10px] font-semibold hover:bg-[#50382D] disabled:opacity-50 shrink-0"
+                        >
+                          <Link2 className="w-3 h-3 text-[#E5BD70]" />
+                          <span>Aplicar</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={handleCreateDraftAsset}
@@ -261,10 +400,10 @@ export function AdminAssetsLibraryTab({
           <div className="border-b border-[#FAF5EF] pb-3">
             <h2 className="font-display text-lg font-semibold text-[#11100F] inline-flex items-center gap-2">
               <Plus className="w-4 h-4 text-[#C49343]" />
-              <span>Novo Asset (Rascunho Privado)</span>
+              <span>Registar Asset no Firestore</span>
             </h2>
             <p className="text-xs text-[#50382D] mt-0.5">
-              Qualquer imagem carregada entra primeiro como rascunho privado.
+              Associe um asset já incluído na app como rascunho privado de curadoria.
             </p>
           </div>
 
@@ -296,20 +435,21 @@ export function AdminAssetsLibraryTab({
             </select>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#EBD5C1] bg-[#FAF5EF] shrink-0">
-              <SafeImage src={newImageUrl} alt="Pré-visualização" className="w-full h-full object-cover" />
+          <div className="space-y-2">
+            <div className="flex items-center gap-3">
+              <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#EBD5C1] bg-[#FAF5EF] shrink-0">
+                <SafeImage src={newImageUrl} alt="Pré-visualização" className="w-full h-full object-cover" />
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C49343] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF]"
+              >
+                <Images className="w-3.5 h-3.5 text-[#C49343]" />
+                <span>Escolher da Biblioteca</span>
+              </button>
             </div>
-            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C49343] text-xs font-semibold text-[#11100F] hover:bg-[#FAF5EF] cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-[#C49343]" />
-              <span>{uploading ? 'A enviar...' : 'Carregar Fotografia'}</span>
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(e) => void handleUploadNewAsset(e)}
-                className="hidden"
-              />
-            </label>
+            <WhatsAppNewPhotosNotice compact />
           </div>
 
           <div>
@@ -570,6 +710,18 @@ export function AdminAssetsLibraryTab({
           </div>
         </section>
       )}
+      <AssetLibraryPickerModal
+        open={pickerOpen}
+        title="Escolher Fotografia da Biblioteca de Estúdio"
+        selectedUrl={newImageUrl}
+        onSelect={(url, opt) => {
+          setNewImageUrl(url);
+          if (!newTitle.trim()) {
+            setNewTitle(opt.code ? `${opt.code} · ${opt.label}` : opt.label);
+          }
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
     </div>
   );
 }

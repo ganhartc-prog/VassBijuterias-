@@ -43,7 +43,7 @@ import {
   requestMarketingCopy,
   runProviderHealthCheckAdmin,
 } from '../../services/marketingApiService';
-import { uploadBoutiqueImage } from '../../services/storageService';
+import { WHATSAPP_NEW_PHOTOS_NOTICE } from '../../config/vassStudioAssets';
 import type {
   AiProductAnalysis,
   AiUsageLog,
@@ -598,50 +598,23 @@ export function VassCreativeStudio({
     pushToast({ type: 'success', title: 'Arte comercial descarregada em PNG' });
   };
 
-  const handleSaveCampaign = async (approveImmediately = false) => {
+  const handleSaveCampaign = async (_approveImmediately = false) => {
     const canvas = canvasRef.current;
     if (!canvas || !selectedProduct) return;
     setSavingCampaign(true);
     try {
-      const pngDataUrl = canvas.toDataURL('image/png');
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl: pngDataUrl,
-        provider: storageProvider,
-        prefix: 'studio',
-      });
-      await saveCampaignAdmin({
-        title: `${selectedProduct.name} · ${getExportFormatMeta(exportFormat).label}`,
-        productId: selectedProduct.id,
-        productName: selectedProduct.name,
-        format: exportFormat,
-        headline,
-        caption,
-        imageUrl: uploadedUrl,
-        status: approveImmediately ? 'approved' : 'draft',
-        publishedToProduct: false,
-      });
-      await upsertBrandAssetAdmin({
-        title: `Campanha — ${selectedProduct.name} (${getExportFormatMeta(exportFormat).label})`,
-        kind: 'campaign',
-        imageUrl: uploadedUrl,
-        status: approveImmediately ? 'approved' : 'draft',
-        publishedToStore: false,
-        linkedProductId: selectedProduct.id,
-        notes: headline,
-      });
+      const link = document.createElement('a');
+      link.download = `vass-creative-${selectedProduct.id || 'peca'}-${exportFormat}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
       pushToast({
-        type: 'success',
-        title: approveImmediately
-          ? 'Material aprovado e guardado na Biblioteca'
-          : 'Material guardado como rascunho privado',
-        description: approveImmediately
-          ? 'Disponível na Biblioteca de Assets como material aprovado.'
-          : 'Permanece privado até aprovação explícita.',
+        type: 'info',
+        title: 'Arte descarregada localmente (0 Kz)',
+        description: `${WHATSAPP_NEW_PHOTOS_NOTICE}. O envio para Firebase Storage está desativado.`,
       });
-      void loadStudioMeta();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Erro ao guardar campanha.';
-      pushToast({ type: 'error', title: 'Falha ao guardar', description: msg });
+      const msg = error instanceof Error ? error.message : 'Erro ao descarregar arte.';
+      pushToast({ type: 'error', title: 'Falha ao descarregar', description: msg });
     } finally {
       setSavingCampaign(false);
     }
@@ -654,17 +627,17 @@ export function VassCreativeStudio({
     }
     setAssociatingProduct(true);
     try {
-      let persistedUrl = imageSourceUrl;
       if (imageSourceUrl.startsWith('data:image/')) {
-        persistedUrl = await uploadBoutiqueImage({
-          dataUrl: imageSourceUrl,
-          provider: storageProvider,
-          prefix: 'produto-studio',
+        pushToast({
+          type: 'info',
+          title: 'Use a Biblioteca de Assets (0 Kz)',
+          description: `${WHATSAPP_NEW_PHOTOS_NOTICE}. Não é possível enviar ficheiros para Firebase Storage.`,
         });
+        return;
       }
       await associateApprovedImageToProductAdmin({
         productId: selectedProduct.id,
-        imageUrl: persistedUrl,
+        imageUrl: imageSourceUrl,
         title: `Foto aprovada do Estúdio — ${selectedProduct.name}`,
         setAsPrimary,
       });

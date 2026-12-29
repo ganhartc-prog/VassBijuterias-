@@ -239,7 +239,7 @@ async function handleApiRequest(request: Request, env: WorkerEnv): Promise<Respo
       501,
       {
         error:
-          'Armazenamento local em disco não está disponível no Cloudflare Workers. Utilize "Firebase Cloud Storage" nas definições ou indique um URL HTTPS seguro.',
+          'Upload direto desativado na rota gratuita Cloudflare (sem Firebase Storage nem plano Blaze). Fotos novas: enviar por WhatsApp para tratamento e publicação.',
       },
       headers,
     );

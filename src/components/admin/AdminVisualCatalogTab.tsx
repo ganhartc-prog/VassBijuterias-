@@ -8,7 +8,6 @@ import {
   Sparkles,
   Star,
   Trash2,
-  Upload,
   Wand2,
   X,
 } from 'lucide-react';
@@ -19,6 +18,7 @@ import {
   type RealEarringModel,
   type RealEarringPhotoRecord,
 } from '../../config/realProductCatalog';
+import { WHATSAPP_NEW_PHOTOS_NOTICE } from '../../config/vassStudioAssets';
 import { useToast } from '../../contexts/ToastContext';
 import {
   associateApprovedImageToProductAdmin,
@@ -29,7 +29,6 @@ import {
   upsertBrandAssetAdmin,
   upsertProduct,
 } from '../../services/boutiqueService';
-import { uploadBoutiqueImage } from '../../services/storageService';
 import type {
   BrandAsset,
   CatalogCompositionStyle,
@@ -41,6 +40,7 @@ import type {
 import { renderDeterministicCatalogComposition } from '../../utils/catalogComposer';
 import { formatFirestoreTimestamp, formatKz } from '../../utils/formatters';
 import { SafeImage } from '../SafeImage';
+import { WhatsAppNewPhotosNotice } from './WhatsAppNewPhotosNotice';
 
 export interface StudioHandoffPayload {
   imageUrl: string;
@@ -95,11 +95,6 @@ export function AdminVisualCatalogTab({
   const [assets, setAssets] = useState<BrandAsset[]>([]);
   const [loadingAssets, setLoadingAssets] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  // Upload de nova fotografia original
-  const [newPhotoTitle, setNewPhotoTitle] = useState('');
-  const [newPhotoModelCode, setNewPhotoModelCode] = useState('MOD-NOVO');
-  const [uploadingOriginal, setUploadingOriginal] = useState(false);
 
   // Compositor editorial (5 estilos sobre fotografias reais)
   const [selectedModelCode, setSelectedModelCode] = useState<string>(REAL_EARRING_MODELS[0].modelCode);
@@ -215,96 +210,23 @@ export function AdminVisualCatalogTab({
     [stageAssets],
   );
 
-  const handleUploadOriginalPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      pushToast({ type: 'error', title: 'Imagem até 5 MB apenas.' });
-      e.target.value = '';
-      return;
-    }
-    setUploadingOriginal(true);
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error('Falha ao ler ficheiro.'));
-        reader.readAsDataURL(file);
-      });
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl,
-        provider: storageProvider,
-        prefix: 'original',
-      });
-      await upsertBrandAssetAdmin({
-        title: newPhotoTitle.trim() || file.name.replace(/\.[^.]+$/, ''),
-        kind: 'product_photo',
-        imageUrl: uploadedUrl,
-        originalImageUrl: uploadedUrl,
-        modelCode: newPhotoModelCode.trim() || 'MOD-NOVO',
-        pipelineStage: 'original',
-        status: 'draft',
-        publishedToStore: false,
-        notes: 'Fotografia original carregada na administração (aguarda tratamento/aprovação).',
-      });
-      setNewPhotoTitle('');
-      await loadAssets();
-      pushToast({
-        type: 'success',
-        title: 'Original guardado em Rascunho Privado',
-        description: 'A fotografia encontra-se na aba Originais e pronta para edição.',
-      });
-    } catch (error) {
-      pushToast({
-        type: 'error',
-        title: 'Falha no carregamento',
-        description: error instanceof Error ? error.message : 'Erro ao carregar imagem.',
-      });
-    } finally {
-      setUploadingOriginal(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleSaveComposedStyle = async (approveImmediately: boolean) => {
+  const handleSaveComposedStyle = async (_approveImmediately: boolean) => {
     if (!composedPreviewUrl) return;
     setSavingComposition(true);
     try {
-      const uploadedUrl = await uploadBoutiqueImage({
-        dataUrl: composedPreviewUrl,
-        provider: storageProvider,
-        prefix: `comp-${selectedModel.modelCode.toLowerCase()}`,
-      });
-      const styleLabel =
-        CATALOG_COMPOSITION_STYLES.find((s) => s.id === selectedStyle)?.label ?? selectedStyle;
-      await upsertBrandAssetAdmin({
-        title: `${selectedModel.provisionalVisualTitle} · ${styleLabel}`,
-        kind: 'product_photo',
-        imageUrl: uploadedUrl,
-        originalImageUrl:
-          REAL_EARRING_PHOTOS.find((p) => p.id === selectedModel.primaryPhotoId)?.originalUrl,
-        editedImageUrl: uploadedUrl,
-        compositionStyle: selectedStyle,
-        modelCode: selectedModel.modelCode,
-        pipelineStage: approveImmediately ? 'approved' : 'edited',
-        status: approveImmediately ? 'approved' : 'draft',
-        publishedToStore: false,
-        notes: `Composição ${styleLabel} criada preservando integralmente a joia real.`,
-      });
-      await loadAssets();
+      const link = document.createElement('a');
+      link.download = `vass-composicao-${selectedModel.modelCode.toLowerCase()}-${selectedStyle}.png`;
+      link.href = composedPreviewUrl;
+      link.click();
       pushToast({
-        type: 'success',
-        title: approveImmediately
-          ? 'Composição aprovada e movida para Imagens aprovadas'
-          : 'Composição guardada em Imagens editadas',
+        type: 'info',
+        title: 'Composição descarregada localmente (0 Kz)',
+        description: `${WHATSAPP_NEW_PHOTOS_NOTICE} para incluir na Biblioteca Cloudflare sem Firebase Storage.`,
       });
-      if (approveImmediately) {
-        setActiveStage('approved');
-      }
     } catch (error) {
       pushToast({
         type: 'error',
-        title: 'Erro ao guardar composição',
+        title: 'Erro ao descarregar composição',
         description: error instanceof Error ? error.message : 'Erro desconhecido.',
       });
     } finally {
@@ -681,46 +603,7 @@ export function AdminVisualCatalogTab({
       {/* ABA 1: ORIGINAIS */}
       {activeStage === 'original' && (
         <div className="space-y-8">
-          {/* Upload de novo original */}
-          <section className="bg-white border border-[#EBD5C1] rounded-2xl p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div className="space-y-1">
-              <h3 className="font-display text-lg font-semibold text-[#11100F]">
-                Adicionar Nova Fotografia Original
-              </h3>
-              <p className="text-xs text-[#50382D]">
-                O ficheiro original fica protegido e separado antes de qualquer edição ou
-                publicação.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                type="text"
-                maxLength={80}
-                value={newPhotoTitle}
-                onChange={(e) => setNewPhotoTitle(e.target.value)}
-                placeholder="Referência visual (ex.: Brincos Pérola)"
-                className="px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs"
-              />
-              <input
-                type="text"
-                maxLength={20}
-                value={newPhotoModelCode}
-                onChange={(e) => setNewPhotoModelCode(e.target.value)}
-                placeholder="MOD-08"
-                className="w-24 px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs font-mono uppercase"
-              />
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#11100F] text-white text-xs font-semibold hover:bg-[#50382D] cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-[#E5BD70]" />
-                <span>{uploadingOriginal ? 'A carregar...' : 'Upload Original'}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => void handleUploadOriginalPhoto(e)}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </section>
+          <WhatsAppNewPhotosNotice contextLabel="novas fotos originais" />
 
           {/* Grelha das 8 Fotografias Originais Reais */}
           <section className="space-y-4">

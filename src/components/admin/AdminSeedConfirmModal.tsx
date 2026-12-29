@@ -1,7 +1,7 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Database, X } from 'lucide-react';
 import { INITIAL_CATEGORIES } from '../../config/brand';
-import { REAL_EARRING_MODELS } from '../../config/realProductCatalog';
+import { VASS_STUDIO_PRODUCT_SPECS } from '../../config/vassStudioAssets';
 
 interface AdminSeedConfirmModalProps {
   open: boolean;
@@ -25,10 +25,10 @@ export function AdminSeedConfirmModal({
   if (!open) return null;
 
   const missingCategories = INITIAL_CATEGORIES.filter((c) => !existingCategoryIds.has(c.id));
-  const missingModels = REAL_EARRING_MODELS.filter(
-    (m) =>
-      !existingProductIds.has(m.suggestedProductId) &&
-      !existingProductSkus.has(`VA-${m.modelCode}`.toUpperCase()),
+  const missingVassProducts = VASS_STUDIO_PRODUCT_SPECS.filter(
+    (p) =>
+      !existingProductIds.has(p.id) &&
+      !existingProductSkus.has(p.sku.toUpperCase()),
   );
 
   return (
@@ -55,10 +55,10 @@ export function AdminSeedConfirmModal({
                 id="seed-confirm-title"
                 className="font-display text-xl font-semibold text-[#11100F]"
               >
-                Inicializar Catálogo Base
+                Inicializar Peças VASS-001..007
               </h3>
               <p className="text-xs text-[#50382D]">
-                Operação idempotente e segura — sem duplicações
+                Operação idempotente — não altera MOD-01..07 nem duplica registos
               </p>
             </div>
           </div>
@@ -76,8 +76,9 @@ export function AdminSeedConfirmModal({
         <div className="space-y-3 text-sm text-[#50382D]">
           <p>
             Esta ação cria apenas os registos <strong className="text-[#11100F]">em falta</strong> no
-            Firestore. Documentos já existentes (categorias, produtos ou definições) serão{' '}
-            <strong className="text-[#11100F]">preservados sem alteração</strong>.
+            Firestore. Todas as peças já existentes (incluindo{' '}
+            <strong className="text-[#11100F]">MOD-01..07</strong> em produção) serão{' '}
+            <strong className="text-[#11100F]">preservadas sem alteração</strong>.
           </p>
 
           <ul className="space-y-2 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] p-4 text-xs">
@@ -95,11 +96,12 @@ export function AdminSeedConfirmModal({
               <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
               <span>
                 <strong className="text-[#11100F]">
-                  {missingModels.length} modelo(s) real(is) fotografado(s) em falta
+                  {missingVassProducts.length} peça(s) de estúdio VASS em falta
                 </strong>{' '}
-                (MOD-01 a MOD-07), guardados como <strong className="text-[#11100F]">ocultos</strong>,{' '}
-                sem preço nem stock inventados, à espera de confirmação pela proprietária.
-                {missingModels.length === 0 && ' Todos já existem.'}
+                (VASS-001 a VASS-007, incluindo 2 ângulos em VASS-004), guardadas como{' '}
+                <strong className="text-[#11100F]">ocultas</strong>, preço sob confirmação, sem
+                preço nem stock inventados.
+                {missingVassProducts.length === 0 && ' Todas já existem.'}
               </span>
             </li>
             <li className="flex items-start gap-2">
@@ -112,11 +114,23 @@ export function AdminSeedConfirmModal({
             </li>
           </ul>
 
+          {missingVassProducts.length > 0 && (
+            <div className="rounded-xl border border-[#EBD5C1] p-3 text-[11px] space-y-1 max-h-36 overflow-y-auto">
+              <p className="font-semibold text-[#11100F]">Peças a criar (ocultas):</p>
+              {missingVassProducts.map((item) => (
+                <p key={item.id} className="text-[#50382D]">
+                  <span className="font-mono text-[#9A6B22] font-semibold">{item.sku}</span> ·{' '}
+                  {item.name} ({item.categoryName})
+                </p>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-start gap-2 rounded-xl bg-[#FAF5EF] border border-[#C49343]/50 p-3 text-xs text-[#50382D]">
             <AlertCircle className="w-4 h-4 text-[#9A6B22] shrink-0 mt-0.5" />
             <span>
-              Nenhuma peça será exibida com preço ou stock fictício. Apenas os administradores
-              autorizados com email verificado podem executar esta gravação.
+              As fotos são servidas diretamente pelo Cloudflare (0 Kz, sem Firebase Storage).
+              Depois de preencher preço e stock reais, marque cada peça como confirmada e ativa.
             </span>
           </div>
         </div>
