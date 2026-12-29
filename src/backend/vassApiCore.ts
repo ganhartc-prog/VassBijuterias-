@@ -13,7 +13,6 @@ import {
   sanitizeProductAnalysis,
 } from './aiProviders/types.ts';
 import {
-  beginFirestoreTransaction,
   commitFirestoreTransaction,
   formatSafeErrorDetail,
   fromFirestoreDoc,
@@ -21,7 +20,6 @@ import {
   getFirestoreDocRest,
   listFirestoreCollectionRest,
   loadFirebaseAppletConfig,
-  rollbackFirestoreTransaction,
   toFirestoreFields,
   withResourceLocks,
   type FirestoreWriteOp,
@@ -495,17 +493,14 @@ export async function handleOrdersCheckout(
   try {
     const result = await withResourceLocks(lockKeys, async () => {
       const { dbPath } = getFirestoreDbBase();
-      const tx = await beginFirestoreTransaction(user.idToken);
+      let deliveryOption = DEFAULT_DELIVERY_ZONES.levantamento_caala.label;
+      let deliveryFeeAoa = 0;
+      const paymentMethod: 'multicaixa_express' | 'dinheiro_fisico' = requestedPaymentMethod;
+      let whatsappPhone = '+244 944 002 965';
+      let paymentInstructions =
+        'Multicaixa Express após confirmação pelo WhatsApp ou dinheiro físico no ato da entrega.';
 
-      try {
-        let deliveryOption = DEFAULT_DELIVERY_ZONES.levantamento_caala.label;
-        let deliveryFeeAoa = 0;
-        const paymentMethod: 'multicaixa_express' | 'dinheiro_fisico' = requestedPaymentMethod;
-        let whatsappPhone = '+244 944 002 965';
-        let paymentInstructions =
-          'Multicaixa Express após confirmação pelo WhatsApp ou dinheiro físico no ato da entrega.';
-
-        const settingsDoc = await getFirestoreDocRest('storeSettings/general', user.idToken, tx);
+      const settingsDoc = await getFirestoreDocRest('storeSettings/general', user.idToken);
         if (settingsDoc) {
           const settings = fromFirestoreDoc<{
             whatsapp?: string;
@@ -571,7 +566,7 @@ export async function handleOrdersCheckout(
 
         const year = new Date().getFullYear();
         const counterId = `orders_${year}`;
-        const counterDoc = await getFirestoreDocRest(`counters/${counterId}`, user.idToken, tx);
+        const counterDoc = await getFirestoreDocRest(`counters/${counterId}`, user.idToken);
         let nextSeq = 1;
         const counterWrites: FirestoreWriteOp[] = [];
 
@@ -617,7 +612,6 @@ export async function handleOrdersCheckout(
           const prodDoc = await getFirestoreDocRest(
             `products/${reqItem.productId}`,
             user.idToken,
-            tx,
           );
           if (!prodDoc) {
             const err = new Error(
@@ -744,34 +738,30 @@ export async function handleOrdersCheckout(
           currentDocument: { exists: false },
         });
 
-        await commitFirestoreTransaction(writes, user.idToken, tx);
-        return {
-          orderId,
-          orderNumber,
-          status: initialStatus,
-          subtotalAoa,
-          deliveryFeeAoa,
-          deliveryOption,
-          totalAoa,
-          customerName,
-          customerPhone,
-          locationLabel: `${neighborhood || deliveryAddress}, ${municipality}, ${province}`,
-          paymentMethod,
-          notes,
-          whatsappPhone,
-          paymentInstructions,
-          lines: resolvedLines.map((l) => ({
-            productId: l.productId,
-            name: l.productName,
-            quantity: l.quantity,
-            unitPriceAoa: l.unitPriceAoa,
-            lineTotalAoa: l.subtotalAoa,
-          })),
-        };
-      } catch (innerErr) {
-        await rollbackFirestoreTransaction(user.idToken, tx);
-        throw innerErr;
-      }
+      await commitFirestoreTransaction(writes, user.idToken);
+      return {
+        orderId,
+        orderNumber,
+        status: initialStatus,
+        subtotalAoa,
+        deliveryFeeAoa,
+        deliveryOption,
+        totalAoa,
+        customerName,
+        customerPhone,
+        locationLabel: `${neighborhood || deliveryAddress}, ${municipality}, ${province}`,
+        paymentMethod,
+        notes,
+        whatsappPhone,
+        paymentInstructions,
+        lines: resolvedLines.map((l) => ({
+          productId: l.productId,
+          name: l.productName,
+          quantity: l.quantity,
+          unitPriceAoa: l.unitPriceAoa,
+          lineTotalAoa: l.subtotalAoa,
+        })),
+      };
     });
 
     return { status: 200, data: result };
@@ -827,10 +817,7 @@ export async function handleAdminStockMovement(
   try {
     const result = await withResourceLocks([`product:${productId}`], async () => {
       const { dbPath } = getFirestoreDbBase();
-      const tx = await beginFirestoreTransaction(user.idToken);
-
-      try {
-        const prodDoc = await getFirestoreDocRest(`products/${productId}`, user.idToken, tx);
+      const prodDoc = await getFirestoreDocRest(`products/${productId}`, user.idToken);
         if (!prodDoc) {
           const err = new Error('Produto não encontrado.') as Error & { httpStatus?: number };
           err.httpStatus = 404;
@@ -896,12 +883,8 @@ export async function handleAdminStockMovement(
           },
         ];
 
-        await commitFirestoreTransaction(writes, user.idToken, tx);
-        return { movementId, productId, previousStock, newStock, delta };
-      } catch (innerErr) {
-        await rollbackFirestoreTransaction(user.idToken, tx);
-        throw innerErr;
-      }
+      await commitFirestoreTransaction(writes, user.idToken);
+      return { movementId, productId, previousStock, newStock, delta };
     });
 
     return { status: 200, data: result };
@@ -936,47 +919,42 @@ export async function handleAdminOrdersTransition(
   try {
     const result = await withResourceLocks([`order:${orderId}`], async () => {
       const { dbPath } = getFirestoreDbBase();
-      const tx = await beginFirestoreTransaction(user.idToken);
+      const orderDoc = await getFirestoreDocRest(`orders/${orderId}`, user.idToken);
+      if (!orderDoc) {
+        const err = new Error('Encomenda não encontrada.') as Error & { httpStatus?: number };
+        err.httpStatus = 404;
+        throw err;
+      }
 
-      try {
-        const orderDoc = await getFirestoreDocRest(`orders/${orderId}`, user.idToken, tx);
-        if (!orderDoc) {
-          const err = new Error('Encomenda não encontrada.') as Error & { httpStatus?: number };
-          err.httpStatus = 404;
-          throw err;
-        }
+      const order = fromFirestoreDoc<{
+        id: string;
+        orderNumber: string;
+        userId: string;
+        status: string;
+        stockDeducted?: boolean;
+      }>(orderDoc);
 
-        const order = fromFirestoreDoc<{
-          id: string;
-          orderNumber: string;
-          userId: string;
-          status: string;
-          stockDeducted?: boolean;
-        }>(orderDoc);
+      const itemDocs = await listFirestoreCollectionRest(
+        `orders/${orderId}/items`,
+        user.idToken,
+      );
+      const items = itemDocs.map((d) =>
+        fromFirestoreDoc<{ productId: string; productName: string; quantity: number }>(d),
+      );
 
-        const itemDocs = await listFirestoreCollectionRest(
-          `orders/${orderId}/items`,
-          user.idToken,
-          tx,
-        );
-        const items = itemDocs.map((d) =>
-          fromFirestoreDoc<{ productId: string; productName: string; quantity: number }>(d),
-        );
+      const currentlyDeducted = Boolean(order.stockDeducted);
+      const shouldDeduct = !currentlyDeducted && STOCK_DEDUCTING_STATUSES.has(toStatus);
+      const shouldRestore = currentlyDeducted && toStatus === 'cancelada';
 
-        const currentlyDeducted = Boolean(order.stockDeducted);
-        const shouldDeduct = !currentlyDeducted && STOCK_DEDUCTING_STATUSES.has(toStatus);
-        const shouldRestore = currentlyDeducted && toStatus === 'cancelada';
+      let nextStockDeducted = currentlyDeducted;
+      const writes: FirestoreWriteOp[] = [];
 
-        let nextStockDeducted = currentlyDeducted;
-        const writes: FirestoreWriteOp[] = [];
-
-        if (shouldDeduct && items.length > 0) {
-          for (const item of items) {
-            const prodDoc = await getFirestoreDocRest(
-              `products/${item.productId}`,
-              user.idToken,
-              tx,
-            );
+      if (shouldDeduct && items.length > 0) {
+        for (const item of items) {
+          const prodDoc = await getFirestoreDocRest(
+            `products/${item.productId}`,
+            user.idToken,
+          );
             if (!prodDoc) continue;
             const prod = fromFirestoreDoc<{
               name: string;
@@ -1035,13 +1013,12 @@ export async function handleAdminOrdersTransition(
             });
           }
           nextStockDeducted = true;
-        } else if (shouldRestore && items.length > 0) {
-          for (const item of items) {
-            const prodDoc = await getFirestoreDocRest(
-              `products/${item.productId}`,
-              user.idToken,
-              tx,
-            );
+      } else if (shouldRestore && items.length > 0) {
+        for (const item of items) {
+          const prodDoc = await getFirestoreDocRest(
+            `products/${item.productId}`,
+            user.idToken,
+          );
             if (!prodDoc) continue;
             const prod = fromFirestoreDoc<{
               name: string;
@@ -1128,17 +1105,13 @@ export async function handleAdminOrdersTransition(
           currentDocument: { exists: false },
         });
 
-        await commitFirestoreTransaction(writes, user.idToken, tx);
-        return {
-          orderId,
-          fromStatus: order.status,
-          toStatus,
-          stockDeducted: nextStockDeducted,
-        };
-      } catch (innerErr) {
-        await rollbackFirestoreTransaction(user.idToken, tx);
-        throw innerErr;
-      }
+      await commitFirestoreTransaction(writes, user.idToken);
+      return {
+        orderId,
+        fromStatus: order.status,
+        toStatus,
+        stockDeducted: nextStockDeducted,
+      };
     });
 
     return { status: 200, data: result };

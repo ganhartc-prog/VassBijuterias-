@@ -33,6 +33,7 @@ import {
   listStudioCapabilitiesSafe,
   parseValidatedImageDataUrl,
   reserveMonthlyUsageSlot,
+  writeAiUsageLogRest,
 } from './src/backend/aiProviders/registry.ts';
 import {
   buildCombinedEditPrompt,
@@ -1172,8 +1173,8 @@ async function runSecurityAuditTests(): Promise<void> {
             assert.equal(docPath, 'studioConfig/usage-2026-12');
             return fakeCounterDoc as never;
           },
-          beginTx: async () => 'tx-init-1',
-          commitTx: async (writes) => {
+          commitTx: async (writes, _idToken, txArg) => {
+            assert.equal(txArg, undefined, 'commitTx deve operar sem beginTransaction');
             createWrites += 1;
             capturedCreateWrite = writes[0] as unknown as Record<string, unknown>;
             const update = writes[0].update!;
@@ -1189,7 +1190,6 @@ async function runSecurityAuditTests(): Promise<void> {
               updateTime: '2026-12-29T12:00:00.000Z',
             };
           },
-          rollbackTx: async () => {},
           listLegacyLogs: async () => {
             legacyCalls += 1;
             throw Object.assign(new Error('Missing or insufficient permissions.'), {
@@ -1229,7 +1229,6 @@ async function runSecurityAuditTests(): Promise<void> {
     );
 
     // Se criação do contador também falhar com 403, mantém fail-closed 503 mencionando studioConfig/usage-2026-12 (e NÃO aiUsageLogs)
-    let rollbackCalled = 0;
     const providersCreate403Res = await handleStudioProviders(
       {
         uid: 'admin-1',
@@ -1242,15 +1241,11 @@ async function runSecurityAuditTests(): Promise<void> {
         getQuota: async () => ({ monthlyLimit: 60, allowPaidProviders: false, maxImageUploadMb: 5 }),
         monthlyUsageDeps: {
           getDoc: async () => null,
-          beginTx: async () => 'tx-init-403',
           commitTx: async () => {
             throw Object.assign(new Error('Missing or insufficient permissions.'), {
               statusCode: 403,
               code: 'PERMISSION_DENIED',
             });
-          },
-          rollbackTx: async () => {
-            rollbackCalled += 1;
           },
         },
       },
@@ -1268,17 +1263,15 @@ async function runSecurityAuditTests(): Promise<void> {
     assert.match(create403Data.quotaError ?? '', /studioConfig\/usage-2026-12/);
     assert.match(create403Data.quotaError ?? '', /403.*PERMISSION_DENIED/);
     assert.ok(!/aiUsageLogs/i.test(create403Data.quotaError ?? ''));
-    assert.equal(rollbackCalled, 1);
 
     // Condição de corrida: 404 → create 409 ALREADY_EXISTS → relê contador criado por outro request (usedCount=3)
     let raceReads = 0;
     const raceCount = await getMonthlyUsageCount('fake-admin-token', sampleDate, {
       performedByEmail: 'rotaao.inc@gmail.com',
       deps: {
-        getDoc: async (_docPath, _token, tx) => {
-          if (tx) return null;
+        getDoc: async (_docPath, _token) => {
           raceReads += 1;
-          if (raceReads === 1) return null;
+          if (raceReads <= 2) return null;
           return {
             name: 'projects/test/databases/(default)/documents/studioConfig/usage-2026-12',
             fields: {
@@ -1290,14 +1283,12 @@ async function runSecurityAuditTests(): Promise<void> {
             updateTime: '2026-12-29T12:00:01.000Z',
           };
         },
-        beginTx: async () => 'tx-race',
         commitTx: async () => {
           throw Object.assign(new Error('Document already exists.'), {
             statusCode: 409,
             code: 'ALREADY_EXISTS',
           });
         },
-        rollbackTx: async () => {},
       },
     });
     assert.equal(raceCount, 3);
@@ -1421,7 +1412,7 @@ async function runSecurityAuditTests(): Promise<void> {
     assert.match(marketingApiSrc, /parseApiJsonResponse/);
     assert.match(marketingApiSrc, /resposta não-JSON do servidor/);
 
-    // 9m. Payload real de reserveMonthlyUsageSlot (update studioConfig/usage-2026-12: 0 -> 1 e bloqueio 60/60) alinhado com firestore.rules
+    // 9m. Payload real de reserveMonthlyUsageSlot (update studioConfig/usage-2026-12: 0 -> 1 e bloqueio 60/60) sem beginTransaction
     let capturedReserveWrite: Record<string, unknown> | null = null;
     const reserveUpdateResult = await reserveMonthlyUsageSlot({
       idToken: 'fake-admin-token',
@@ -1429,9 +1420,9 @@ async function runSecurityAuditTests(): Promise<void> {
       performedByEmail: 'Rotaao.Inc@gmail.com',
       now: sampleDate,
       deps: {
-        getDoc: async (docPath, _token, tx) => {
+        getDoc: async (docPath, _token, txArg) => {
           assert.equal(docPath, 'studioConfig/usage-2026-12');
-          assert.equal(tx, 'tx-reserve-1');
+          assert.equal(txArg, undefined, 'reserveMonthlyUsageSlot não deve usar beginTransaction');
           return {
             name: 'projects/gen-lang-client-0172401259/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead/documents/studioConfig/usage-2026-12',
             fields: {
@@ -1444,12 +1435,11 @@ async function runSecurityAuditTests(): Promise<void> {
             updateTime: '2026-12-29T10:00:00.000Z',
           };
         },
-        beginTx: async () => 'tx-reserve-1',
-        commitTx: async (writes) => {
+        commitTx: async (writes, _token, txArg) => {
           assert.equal(writes.length, 1);
+          assert.equal(txArg, undefined, 'documents:commit não deve enviar transaction');
           capturedReserveWrite = writes[0] as unknown as Record<string, unknown>;
         },
-        rollbackTx: async () => {},
       },
     });
     assert.deepEqual(reserveUpdateResult, { allowed: true, previousUsed: 0, newUsed: 1 });
@@ -1470,7 +1460,6 @@ async function runSecurityAuditTests(): Promise<void> {
     ]);
     assert.deepEqual(reserveOp.currentDocument, { updateTime: '2026-12-29T10:00:00.000Z' });
 
-    let rolledBackAtLimit = 0;
     const reserveAtLimit = await reserveMonthlyUsageSlot({
       idToken: 'fake-admin-token',
       monthlyLimit: 60,
@@ -1488,17 +1477,165 @@ async function runSecurityAuditTests(): Promise<void> {
           },
           updateTime: '2026-12-29T10:00:00.000Z',
         }),
-        beginTx: async () => 'tx-reserve-limit',
         commitTx: async () => {
           throw new Error('commitTx não deve ser chamado quando usedCount >= monthlyLimit');
-        },
-        rollbackTx: async () => {
-          rolledBackAtLimit += 1;
         },
       },
     });
     assert.deepEqual(reserveAtLimit, { allowed: false, previousUsed: 60, newUsed: 60 });
-    assert.equal(rolledBackAtLimit, 1);
+
+    // 9n. Verificação HTTP real do protocolo Firestore REST (Authorization Bearer, base nomeada, zero beginTransaction, retry otimista 409, fail-closed 403)
+    const originalFetch = globalThis.fetch;
+    const observedCalls: Array<{
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body?: Record<string, unknown>;
+    }> = [];
+    let commitAttempt = 0;
+    try {
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = init?.method || 'GET';
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const parsedBody =
+          typeof init?.body === 'string' && init.body
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+        observedCalls.push({ url, method, headers, body: parsedBody });
+
+        if (url.includes(':beginTransaction')) {
+          throw new Error('documents:beginTransaction NÃO pode ser chamado com idToken de utilizador.');
+        }
+        if (method === 'GET' && url.includes('/documents/studioConfig/usage-2026-12')) {
+          const count = commitAttempt === 0 ? '0' : '1';
+          const ver = commitAttempt === 0 ? '2026-12-29T10:00:00.000Z' : '2026-12-29T10:00:01.000Z';
+          return new Response(
+            JSON.stringify({
+              name: 'projects/gen-lang-client-0172401259/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead/documents/studioConfig/usage-2026-12',
+              fields: {
+                id: { stringValue: 'usage-2026-12' },
+                monthKey: { stringValue: '2026-12' },
+                usedCount: { integerValue: count },
+                updatedByEmail: { stringValue: 'rotaao.inc@gmail.com' },
+              },
+              updateTime: ver,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'POST' && url.includes('/documents:commit')) {
+          commitAttempt += 1;
+          if (commitAttempt === 1) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 409, message: 'Stored version mismatch', status: 'ABORTED' },
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(JSON.stringify({ commitResults: [{}] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: { code: 404, message: 'Not found' } }), {
+          status: 404,
+        });
+      }) as typeof fetch;
+
+      const realProtoReserve = await reserveMonthlyUsageSlot({
+        idToken: 'fake-admin-jwt-token',
+        monthlyLimit: 60,
+        performedByEmail: 'rotaao.inc@gmail.com',
+        now: sampleDate,
+      });
+      assert.deepEqual(realProtoReserve, { allowed: true, previousUsed: 1, newUsed: 2 });
+      assert.equal(commitAttempt, 2, 'Conflito otimista 409 deve repetir leitura + commit');
+
+      await writeAiUsageLogRest({
+        idToken: 'fake-admin-jwt-token',
+        providerId: 'cloudflare',
+        modelId: '@cf/black-forest-labs/flux-2-klein-4b',
+        phase: 'health_check',
+        status: 'success',
+        durationMs: 120,
+        pricingMode: 'free_tier',
+        note: 'Teste otimista',
+        performedByUid: 'jedSHVAurPfx13YxcvazDzP2GQ22',
+        performedByEmail: 'rotaao.inc@gmail.com',
+      });
+
+      assert.ok(observedCalls.length >= 5);
+      for (const c of observedCalls) {
+        assert.ok(
+          !c.url.includes(':beginTransaction'),
+          `Nunca chamar beginTransaction (${c.url})`,
+        );
+        assert.ok(
+          c.url.includes('/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead/'),
+          `Pedido deve apontar para a base nomeada (${c.url})`,
+        );
+        assert.equal(c.headers.Authorization, 'Bearer fake-admin-jwt-token');
+        assert.equal(
+          c.headers['google-cloud-resource-prefix'],
+          'projects/gen-lang-client-0172401259/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead',
+        );
+        assert.equal(
+          c.headers['x-goog-request-params'],
+          'project_id=gen-lang-client-0172401259&database_id=ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead',
+        );
+        if (c.method === 'POST' && c.url.includes('/documents:commit')) {
+          assert.equal(c.body?.transaction, undefined, 'documents:commit deve omitir transaction');
+          assert.ok(Array.isArray(c.body?.writes) && c.body!.writes.length === 1);
+        }
+      }
+
+      // 403 PERMISSION_DENIED NÃO faz retry infinito e falha imediatamente fail-closed (503)
+      let callsOn403 = 0;
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = init?.method || 'GET';
+        if (method === 'GET' && url.includes('/documents/studioConfig/usage-2026-12')) {
+          return new Response(
+            JSON.stringify({
+              name: 'projects/gen-lang-client-0172401259/databases/ai-studio-a3fc82e3-79f4-4379-8923-37bb82e72ead/documents/studioConfig/usage-2026-12',
+              fields: { usedCount: { integerValue: '0' } },
+              updateTime: '2026-12-29T10:00:00.000Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        callsOn403 += 1;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: 'Missing or insufficient permissions.',
+              status: 'PERMISSION_DENIED',
+            },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () =>
+          reserveMonthlyUsageSlot({
+            idToken: 'fake-admin-jwt-token',
+            monthlyLimit: 60,
+            performedByEmail: 'rotaao.inc@gmail.com',
+            now: sampleDate,
+          }),
+        (err: unknown) =>
+          err instanceof Error &&
+          err.name === 'StudioQuotaUnavailableError' &&
+          /403.*PERMISSION_DENIED/.test(err.message),
+      );
+      assert.equal(callsOn403, 1, 'Erro 403 não deve repetir tentativas');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
 
     resetWorkerRateLimitsForTests();
   } finally {

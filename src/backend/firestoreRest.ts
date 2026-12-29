@@ -22,6 +22,9 @@ export function loadFirebaseAppletConfig(): FirebaseAppletConfig {
 export function getFirestoreDbBase(): {
   dbPath: string;
   apiBase: string;
+  projectId: string;
+  databaseId: string;
+  apiKey: string;
 } {
   const cfg = loadFirebaseAppletConfig();
   const dbId = cfg.firestoreDatabaseId || '(default)';
@@ -29,6 +32,9 @@ export function getFirestoreDbBase(): {
   return {
     dbPath,
     apiBase: `https://firestore.googleapis.com/v1/${dbPath}`,
+    projectId: cfg.projectId,
+    databaseId: dbId,
+    apiKey: cfg.apiKey,
   };
 }
 
@@ -214,16 +220,40 @@ export function formatSafeErrorDetail(err: unknown, fallbackStatus?: number): st
   return fallbackStatus ? `HTTP ${fallbackStatus}: erro desconhecido.` : 'erro desconhecido.';
 }
 
+export function isFirestorePreconditionOrConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { statusCode?: number; code?: string; message?: string };
+  if (e.statusCode === 409) return true;
+  if (e.code === 'ALREADY_EXISTS' || e.code === 'ABORTED' || e.code === 'FAILED_PRECONDITION') {
+    return true;
+  }
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /ALREADY_EXISTS|FAILED_PRECONDITION|ABORTED/i.test(msg);
+}
+
 async function firestoreRequest<T>(
   url: string,
   idToken: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const res = await fetch(url, {
+  const { dbPath, projectId, databaseId, apiKey } = getFirestoreDbBase();
+  let requestUrl = url;
+  if (apiKey && !/[?&]key=/.test(requestUrl)) {
+    const sep = requestUrl.includes('?') ? '&' : '?';
+    requestUrl = `${requestUrl}${sep}key=${encodeURIComponent(apiKey)}`;
+  }
+  const routingParams =
+    databaseId === '(default)'
+      ? `project_id=${encodeURIComponent(projectId)}`
+      : `project_id=${encodeURIComponent(projectId)}&database_id=${encodeURIComponent(databaseId)}`;
+
+  const res = await fetch(requestUrl, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
+      'google-cloud-resource-prefix': dbPath,
+      'x-goog-request-params': routingParams,
       ...(init.headers ?? {}),
     },
   });
@@ -397,15 +427,16 @@ export interface FirestoreWriteOp {
 export async function commitFirestoreTransaction(
   writes: FirestoreWriteOp[],
   idToken: string,
-  transaction: string,
+  transaction?: string,
 ): Promise<void> {
   const { apiBase } = getFirestoreDbBase();
+  const body: { writes: FirestoreWriteOp[]; transaction?: string } = { writes };
+  if (transaction) {
+    body.transaction = transaction;
+  }
   await firestoreRequest(`${apiBase}/documents:commit`, idToken, {
     method: 'POST',
-    body: JSON.stringify({
-      transaction,
-      writes,
-    }),
+    body: JSON.stringify(body),
   });
 }
 

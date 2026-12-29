@@ -6,14 +6,14 @@ import type {
   StudioQuotaSettings,
 } from '../../types/index.ts';
 import {
-  beginFirestoreTransaction,
   commitFirestoreTransaction,
   formatSafeErrorDetail,
   fromFirestoreDoc,
   getFirestoreDbBase,
   getFirestoreDocRest,
-  rollbackFirestoreTransaction,
+  isFirestorePreconditionOrConflictError,
   toFirestoreFields,
+  withResourceLocks,
   type FirestoreDocument,
 } from '../firestoreRest.ts';
 import { APIMIX_IMAGE_ADAPTERS } from './apimixAdapter.ts';
@@ -143,9 +143,7 @@ export function countMonthlyUsageFromLogs(
 
 export interface MonthlyUsageDeps {
   getDoc?: typeof getFirestoreDocRest;
-  beginTx?: typeof beginFirestoreTransaction;
   commitTx?: typeof commitFirestoreTransaction;
-  rollbackTx?: typeof rollbackFirestoreTransaction;
   /**
    * Hook opcional apenas para auditoria/testes legados. Em produção NÃO é chamado no
    * caminho da quota; mesmo se falhar com 403, apenas regista aviso sanitizado e o
@@ -159,17 +157,6 @@ export interface MonthlyUsageOptions {
   deps?: MonthlyUsageDeps;
 }
 
-function isAlreadyExistsOrConflictError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { statusCode?: number; code?: string; message?: string };
-  if (e.statusCode === 409) return true;
-  if (e.code === 'ALREADY_EXISTS' || e.code === 'ABORTED' || e.code === 'FAILED_PRECONDITION') {
-    return true;
-  }
-  const msg = typeof e.message === 'string' ? e.message : '';
-  return /ALREADY_EXISTS|FAILED_PRECONDITION|ABORTED/i.test(msg);
-}
-
 function parseUsedCount(doc: FirestoreDocument, docPath: string): number {
   const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(doc);
   const val = Number(parsed.usedCount);
@@ -181,8 +168,9 @@ function parseUsedCount(doc: FirestoreDocument, docPath: string): number {
 
 /**
  * Lê o contador mensal O(1) studioConfig/usage-YYYY-MM.
- * - Se não existir (404) e houver email de admin verificado, inicializa-o de forma
- *   idempotente com usedCount=0 (currentDocument.exists=false) e relê para confirmar.
+ * - Se não existir (404) e houver email de admin, inicializa-o de forma idempotente com
+ *   usedCount=0 via documents:commit otimista (currentDocument.exists=false, sem beginTransaction)
+ *   e relê para confirmar.
  * - Se a criação/leitura falhar, lança StudioQuotaUnavailableError (503 fail-closed)
  *   mencionando studioConfig/usage-YYYY-MM (nunca aiUsageLogs).
  * - Nunca bloqueia nem duplica contagem por causa de falhas 403 em aiUsageLogs legado.
@@ -196,9 +184,7 @@ export async function getMonthlyUsageCount(
   const docId = `usage-${monthKey}`;
   const docPath = `studioConfig/${docId}`;
   const getDoc = options?.deps?.getDoc ?? getFirestoreDocRest;
-  const beginTx = options?.deps?.beginTx ?? beginFirestoreTransaction;
   const commitTx = options?.deps?.commitTx ?? commitFirestoreTransaction;
-  const rollbackTx = options?.deps?.rollbackTx ?? rollbackFirestoreTransaction;
 
   let authoritativeUsed: number;
   try {
@@ -211,41 +197,35 @@ export async function getMonthlyUsageCount(
         authoritativeUsed = 0;
       } else {
         const { dbPath } = getFirestoreDbBase();
-        let tx = '';
-        try {
-          tx = await beginTx(idToken);
-          const existingInTx = await getDoc(docPath, idToken, tx);
-          if (!existingInTx) {
-            await commitTx(
-              [
-                {
-                  update: {
-                    name: `${dbPath}/documents/${docPath}`,
-                    fields: toFirestoreFields({
-                      id: docId,
-                      monthKey,
-                      usedCount: 0,
-                      updatedByEmail: email,
-                    }),
+        await withResourceLocks([`quota:${docId}`], async () => {
+          const existingBeforeCommit = await getDoc(docPath, idToken);
+          if (!existingBeforeCommit) {
+            try {
+              await commitTx(
+                [
+                  {
+                    update: {
+                      name: `${dbPath}/documents/${docPath}`,
+                      fields: toFirestoreFields({
+                        id: docId,
+                        monthKey,
+                        usedCount: 0,
+                        updatedByEmail: email,
+                      }),
+                    },
+                    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                    currentDocument: { exists: false },
                   },
-                  updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-                  currentDocument: { exists: false },
-                },
-              ],
-              idToken,
-              tx,
-            );
-          } else {
-            await rollbackTx(idToken, tx);
+                ],
+                idToken,
+              );
+            } catch (initErr) {
+              if (!isFirestorePreconditionOrConflictError(initErr)) {
+                throw initErr;
+              }
+            }
           }
-        } catch (initErr) {
-          if (tx) {
-            await rollbackTx(idToken, tx);
-          }
-          if (!isAlreadyExistsOrConflictError(initErr)) {
-            throw initErr;
-          }
-        }
+        });
 
         const confirmed = await getDoc(docPath, idToken);
         if (!confirmed) {
@@ -283,9 +263,11 @@ export interface ReserveSlotResult {
 
 /**
  * Reserva e incrementa atomicamente (+1) uma unidade em studioConfig/usage-YYYY-MM
- * dentro de uma transação Firestore (REST beginTransaction/commit).
+ * por concorrência otimista REST (GET + documents:commit com precondição updateTime/exists=false,
+ * sem documents:beginTransaction que exige OAuth2 IAM e falha 403 com idToken de utilizador).
  * - Se currentUsed >= monthlyLimit, aborta sem incrementar (allowed: false).
- * - Se falhar por permissões/rede/conflito, lança StudioQuotaUnavailableError (fail-closed).
+ * - Em conflito de concorrência (409 / FAILED_PRECONDITION / ABORTED), relê e tenta novamente até 4x.
+ * - Se falhar por permissões/rede/403, lança StudioQuotaUnavailableError imediatamente (fail-closed).
  */
 export async function reserveMonthlyUsageSlot(params: {
   idToken: string;
@@ -300,99 +282,103 @@ export async function reserveMonthlyUsageSlot(params: {
   const docPath = `studioConfig/${docId}`;
   const { dbPath } = getFirestoreDbBase();
   const getDoc = params.deps?.getDoc ?? getFirestoreDocRest;
-  const beginTx = params.deps?.beginTx ?? beginFirestoreTransaction;
   const commitTx = params.deps?.commitTx ?? commitFirestoreTransaction;
-  const rollbackTx = params.deps?.rollbackTx ?? rollbackFirestoreTransaction;
+  const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160);
 
-  let tx = '';
-  try {
-    tx = await beginTx(params.idToken);
-    const existing = await getDoc(docPath, params.idToken, tx);
-    let previousUsed = 0;
-
-    if (existing) {
-      const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(existing);
-      const val = Number(parsed.usedCount);
-      if (!Number.isFinite(val) || val < 0) {
-        await rollbackTx(params.idToken, tx);
-        throw new Error(`Valor inválido de usedCount em ${docPath}.`);
-      }
-      previousUsed = Math.floor(val);
-    }
-
-    if (previousUsed >= params.monthlyLimit) {
-      await rollbackTx(params.idToken, tx);
-      return {
-        allowed: false,
-        previousUsed,
-        newUsed: previousUsed,
-      };
-    }
-
-    const nextUsed = previousUsed + 1;
-    const updatedByEmail = params.performedByEmail.trim().toLowerCase().slice(0, 160);
-    if (!updatedByEmail) {
-      await rollbackTx(params.idToken, tx);
-      throw new Error(`Email de administrador ausente para atualizar ${docPath}.`);
-    }
-
-    if (!existing) {
-      await commitTx(
-        [
-          {
-            update: {
-              name: `${dbPath}/documents/${docPath}`,
-              fields: toFirestoreFields({
-                id: docId,
-                monthKey,
-                usedCount: nextUsed,
-                updatedByEmail,
-              }),
-            },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-            currentDocument: { exists: false },
-          },
-        ],
-        params.idToken,
-        tx,
-      );
-    } else {
-      await commitTx(
-        [
-          {
-            update: {
-              name: existing.name || `${dbPath}/documents/${docPath}`,
-              fields: toFirestoreFields({
-                usedCount: nextUsed,
-                updatedByEmail,
-              }),
-            },
-            updateMask: { fieldPaths: ['usedCount', 'updatedByEmail'] },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-            currentDocument: existing.updateTime
-              ? { updateTime: existing.updateTime }
-              : { exists: true },
-          },
-        ],
-        params.idToken,
-        tx,
-      );
-    }
-
-    return {
-      allowed: true,
-      previousUsed,
-      newUsed: nextUsed,
-    };
-  } catch (err) {
-    if (tx) {
-      await rollbackTx(params.idToken, tx);
-    }
-    const detail = formatSafeErrorDetail(err);
+  if (!updatedByEmail) {
     throw new StudioQuotaUnavailableError(
-      `Não foi possível reservar quota mensal (${docPath}) — operação bloqueada por segurança (fail-closed): ${detail}`,
+      `Não foi possível reservar quota mensal (${docPath}) — operação bloqueada por segurança (fail-closed): Email de administrador ausente para atualizar ${docPath}.`,
     );
   }
+
+  return withResourceLocks([`quota:${docId}`], async () => {
+    const MAX_ATTEMPTS = 4;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        const existing = await getDoc(docPath, params.idToken);
+        let previousUsed = 0;
+
+        if (existing) {
+          const parsed = fromFirestoreDoc<Partial<StudioUsageCounterDoc>>(existing);
+          const val = Number(parsed.usedCount);
+          if (!Number.isFinite(val) || val < 0) {
+            throw new Error(`Valor inválido de usedCount em ${docPath}.`);
+          }
+          previousUsed = Math.floor(val);
+        }
+
+        if (previousUsed >= params.monthlyLimit) {
+          return {
+            allowed: false,
+            previousUsed,
+            newUsed: previousUsed,
+          };
+        }
+
+        const nextUsed = previousUsed + 1;
+
+        if (!existing) {
+          await commitTx(
+            [
+              {
+                update: {
+                  name: `${dbPath}/documents/${docPath}`,
+                  fields: toFirestoreFields({
+                    id: docId,
+                    monthKey,
+                    usedCount: nextUsed,
+                    updatedByEmail,
+                  }),
+                },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                currentDocument: { exists: false },
+              },
+            ],
+            params.idToken,
+          );
+        } else {
+          await commitTx(
+            [
+              {
+                update: {
+                  name: existing.name || `${dbPath}/documents/${docPath}`,
+                  fields: toFirestoreFields({
+                    usedCount: nextUsed,
+                    updatedByEmail,
+                  }),
+                },
+                updateMask: { fieldPaths: ['usedCount', 'updatedByEmail'] },
+                updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+                currentDocument: existing.updateTime
+                  ? { updateTime: existing.updateTime }
+                  : { exists: true },
+              },
+            ],
+            params.idToken,
+          );
+        }
+
+        return {
+          allowed: true,
+          previousUsed,
+          newUsed: nextUsed,
+        };
+      } catch (err) {
+        if (isFirestorePreconditionOrConflictError(err) && attempt < MAX_ATTEMPTS - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+          continue;
+        }
+        const detail = formatSafeErrorDetail(err);
+        throw new StudioQuotaUnavailableError(
+          `Não foi possível reservar quota mensal (${docPath}) — operação bloqueada por segurança (fail-closed): ${detail}`,
+        );
+      }
+    }
+
+    throw new StudioQuotaUnavailableError(
+      `Não foi possível reservar quota mensal (${docPath}) — operação bloqueada por segurança (fail-closed): conflito concorrente persistente.`,
+    );
+  });
 }
 
 export async function listStudioCapabilities(
@@ -672,7 +658,6 @@ export async function writeAiUsageLogRest(params: {
 }): Promise<void> {
   const logId = `ailog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const { dbPath } = getFirestoreDbBase();
-  const tx = await beginFirestoreTransaction(params.idToken);
 
   try {
     const payload: Record<string, unknown> = {
@@ -703,11 +688,9 @@ export async function writeAiUsageLogRest(params: {
         },
       ],
       params.idToken,
-      tx,
     );
   } catch (err) {
-    await rollbackFirestoreTransaction(params.idToken, tx);
-    console.error('Aviso: falha ao gravar registo aiUsageLogs:', err);
+    console.error('Aviso: falha ao gravar registo aiUsageLogs:', formatSafeErrorDetail(err));
   }
 }
 
