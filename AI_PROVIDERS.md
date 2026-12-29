@@ -6,7 +6,7 @@ O **VASS Creative Studio** (`/admin/marketing-studio`) funciona exclusivamente a
 
 | Fornecedor | Variável de Ambiente | Modelos / Funções Reais | Edição com Preservação da Peça | Modo de Custo & Estado |
 | --- | --- | --- | --- | --- |
-| **Google Gemini** | `GEMINI_API_KEY` | Análise Vision (`gemini-4-hydrogen`), Copy Marketing (`gemini-4-hydrogen`), Edição `gemini-3.1-flash-lite-image` | **Sim** (multimodal imagem + texto) | `free_quota_limited` (ativo se chave configurada; imagem pode depender de quota do projeto) |
+| **Google Gemini** | `GEMINI_API_KEY` | Análise Vision (`gemini-2.5-flash`, fallback `gemini-2.5-flash-lite`), Copy Marketing (`gemini-2.5-flash`, fallback `gemini-2.5-flash-lite`), Edição `gemini-3.1-flash-lite-image` | **Sim** (multimodal imagem + texto) | `free_quota_limited` (ativo se chave configurada; imagem pode depender de quota do projeto) |
 | **Google Gemini (Alta Resolução)** | `GEMINI_API_KEY` | `gemini-nano-banana-3` | **Sim** | `paid_per_use` — **bloqueado** por omissão (`allowPaidProviders: false`) |
 | **Hugging Face** | `HUGGINGFACE_API_KEY` | `black-forest-labs/FLUX.1-Kontext-dev`, `Qwen/Qwen-Image-Edit`, `Qwen/Qwen-Image-Edit-2509`, `Qwen/Qwen-Image-Edit-2511` | **Sim** | `free_quota_limited` (créditos mensais gratuitos limitados no HF Router) |
 | **Hugging Face (Texto-Imagem)** | `HUGGINGFACE_API_KEY` | `black-forest-labs/FLUX.1-dev` | **Não** (recusado para edição) | `free_quota_limited` |

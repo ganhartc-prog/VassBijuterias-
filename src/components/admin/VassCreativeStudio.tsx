@@ -1158,7 +1158,7 @@ export function VassCreativeStudio({
                     }}
                     className="w-full px-3 py-2 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                   >
-                    <option value="">Selecionar foto da Biblioteca (0 Kz)...</option>
+                    <option value="">Selecionar foto da Biblioteca (Preço sob confirmação)...</option>
                     <optgroup
                       label={`Fotos de Estúdio VASS (${studioPhotoCatalogOptions.vassAssets.length} fotos · VASS-001..007)`}
                     >

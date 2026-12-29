@@ -1,4 +1,7 @@
-import { analyzeJewelryWithGemini } from './aiProviders/geminiAdapter.ts';
+import {
+  analyzeJewelryWithGemini,
+  GEMINI_TEXT_PRIMARY_MODEL,
+} from './aiProviders/geminiAdapter.ts';
 import {
   enforceStudioQuotaGate,
   findAdapter,
@@ -1147,7 +1150,7 @@ export async function handleMarketingGenerateCopy(
     const gate = await enforceStudioQuotaGate({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       pricingMode: 'free_quota_limited',
       performedByUid: user.uid,
@@ -1173,7 +1176,7 @@ export async function handleMarketingGenerateCopy(
     await writeAiUsageLogRest({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: copy.modelUsed ?? GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       status: 'success',
       durationMs: Date.now() - startedAt,
@@ -1183,7 +1186,14 @@ export async function handleMarketingGenerateCopy(
       performedByEmail: user.email,
     });
 
-    return { status: 200, data: copy };
+    return {
+      status: 200,
+      data: {
+        headline: copy.headline,
+        caption: copy.caption,
+        cta: copy.cta,
+      },
+    };
   } catch (error) {
     const message = redactSensitiveErrorMessage(
       error instanceof Error ? error.message : 'Falha ao gerar texto editorial.',
@@ -1191,7 +1201,7 @@ export async function handleMarketingGenerateCopy(
     await writeAiUsageLogRest({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       status: 'error',
       durationMs: Date.now() - startedAt,
@@ -1470,7 +1480,7 @@ export async function handleStudioAnalyze(
     const gate = await enforceStudioQuotaGate({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'analyze',
       pricingMode: 'free_quota_limited',
       performedByUid: user.uid,
@@ -1500,7 +1510,7 @@ export async function handleStudioAnalyze(
     await writeAiUsageLogRest({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: result.analysis.modelId || GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'analyze',
       status: 'success',
       durationMs: result.durationMs,
@@ -1518,7 +1528,7 @@ export async function handleStudioAnalyze(
     await writeAiUsageLogRest({
       idToken: user.idToken,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'analyze',
       status: 'error',
       durationMs: Date.now() - startedAt,

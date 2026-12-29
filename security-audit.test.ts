@@ -23,7 +23,13 @@ import {
   hasCloudflareAiBinding,
   setCloudflareAiBinding,
 } from './src/backend/aiProviders/cloudflareAdapter.ts';
-import { GEMINI_IMAGE_ADAPTERS } from './src/backend/aiProviders/geminiAdapter.ts';
+import {
+  GEMINI_IMAGE_ADAPTERS,
+  GEMINI_TEXT_FALLBACK_MODEL,
+  GEMINI_TEXT_PRIMARY_MODEL,
+  generateGeminiWithFreeFallback,
+  isGeminiRetryableFreeFallbackError,
+} from './src/backend/aiProviders/geminiAdapter.ts';
 import {
   countMonthlyUsageFromLogs,
   enforceStudioQuotaGate,
@@ -752,7 +758,7 @@ async function runSecurityAuditTests(): Promise<void> {
     const failClosedQuota = await enforceStudioQuotaGate({
       idToken: 'fake-token',
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       pricingMode: 'free_quota_limited',
       performedByUid: 'admin-1',
@@ -772,7 +778,7 @@ async function runSecurityAuditTests(): Promise<void> {
     const failClosedCount = await enforceStudioQuotaGate({
       idToken: 'fake-token',
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'analyze',
       pricingMode: 'free_quota_limited',
       performedByUid: 'admin-1',
@@ -1119,7 +1125,7 @@ async function runSecurityAuditTests(): Promise<void> {
     const reserveFailClosed = await enforceStudioQuotaGate({
       idToken: 'fake-token',
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: GEMINI_TEXT_PRIMARY_MODEL,
       phase: 'copy',
       pricingMode: 'free_quota_limited',
       performedByUid: 'admin-1',
@@ -1636,6 +1642,90 @@ async function runSecurityAuditTests(): Promise<void> {
     } finally {
       globalThis.fetch = originalFetch;
     }
+
+    // 14. Gemini texto/visão em produção: gemini-2.5-flash com fallback gratuito para gemini-2.5-flash-lite em 503/429
+    assert.equal(GEMINI_TEXT_PRIMARY_MODEL, 'gemini-2.5-flash');
+    assert.equal(GEMINI_TEXT_FALLBACK_MODEL, 'gemini-2.5-flash-lite');
+
+    const primaryModelsCalled: string[] = [];
+    const primaryOk = await generateGeminiWithFreeFallback(async (modelId) => {
+      primaryModelsCalled.push(modelId);
+      return `ok:${modelId}`;
+    });
+    assert.deepEqual(primaryModelsCalled, ['gemini-2.5-flash']);
+    assert.equal(primaryOk.modelUsed, 'gemini-2.5-flash');
+    assert.equal(primaryOk.usedFallback, false);
+
+    const fallback503Called: string[] = [];
+    const fallbackOn503 = await generateGeminiWithFreeFallback(async (modelId) => {
+      fallback503Called.push(modelId);
+      if (modelId === 'gemini-2.5-flash') {
+        throw Object.assign(new Error('503 UNAVAILABLE: This model is currently experiencing high demand.'), {
+          status: 503,
+        });
+      }
+      return `recovered:${modelId}`;
+    });
+    assert.deepEqual(fallback503Called, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    assert.equal(fallbackOn503.modelUsed, 'gemini-2.5-flash-lite');
+    assert.equal(fallbackOn503.usedFallback, true);
+    assert.equal(fallbackOn503.result, 'recovered:gemini-2.5-flash-lite');
+
+    const fallback429Called: string[] = [];
+    const fallbackOn429 = await generateGeminiWithFreeFallback(async (modelId) => {
+      fallback429Called.push(modelId);
+      if (modelId === 'gemini-2.5-flash') {
+        throw new Error('429 RESOURCE_EXHAUSTED rate limit');
+      }
+      return `recovered:${modelId}`;
+    });
+    assert.deepEqual(fallback429Called, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    assert.equal(fallbackOn429.modelUsed, 'gemini-2.5-flash-lite');
+    assert.equal(fallbackOn429.usedFallback, true);
+
+    assert.equal(isGeminiRetryableFreeFallbackError(Object.assign(new Error('API key not valid'), { status: 400 })), false);
+    assert.equal(isGeminiRetryableFreeFallbackError(Object.assign(new Error('PERMISSION_DENIED'), { status: 403 })), false);
+
+    const badKeyCalls: string[] = [];
+    await assert.rejects(
+      () =>
+        generateGeminiWithFreeFallback(async (modelId) => {
+          badKeyCalls.push(modelId);
+          throw Object.assign(new Error('API key not valid. Please pass a valid API key.'), { status: 400 });
+        }),
+      /API key not valid/,
+    );
+    assert.deepEqual(badKeyCalls, ['gemini-2.5-flash'], 'Erro 400 não deve tentar fallback');
+
+    const studioUiSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/admin/VassCreativeStudio.tsx'),
+      'utf8',
+    );
+    assert.ok(
+      studioUiSource.includes('Selecionar foto da Biblioteca (Preço sob confirmação)...'),
+      'Placeholder da biblioteca deve indicar Preço sob confirmação',
+    );
+    assert.equal(
+      studioUiSource.includes('Selecionar foto da Biblioteca (0 Kz)...'),
+      false,
+      'Placeholder antigo com 0 Kz não deve existir',
+    );
+
+    const scanSrcForHydrogen = (dir: string): string[] => {
+      const hits: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          hits.push(...scanSrcForHydrogen(full));
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          if (fs.readFileSync(full, 'utf8').includes('gemini-4-hydrogen')) {
+            hits.push(full);
+          }
+        }
+      }
+      return hits;
+    };
+    assert.deepEqual(scanSrcForHydrogen(path.join(process.cwd(), 'src')), [], 'Não deve restar gemini-4-hydrogen em src/');
 
     resetWorkerRateLimitsForTests();
   } finally {

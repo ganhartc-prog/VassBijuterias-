@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { generateGeminiWithFreeFallback } from './aiProviders/geminiAdapter.ts';
 import { sanitizePromptInput } from './aiProviders/types.ts';
 
 async function withMarketingTimeout<T>(promise: Promise<T>, timeoutMs = 45000): Promise<T> {
@@ -34,6 +35,7 @@ export interface GeneratedMarketingCopy {
   headline: string;
   caption: string;
   cta: string;
+  modelUsed?: string;
 }
 
 export async function generateBoutiqueMarketingCopy(params: {
@@ -68,30 +70,36 @@ export async function generateBoutiqueMarketingCopy(params: {
     `Nunca inventes preços, nunca escrevas "0 Kz" (se o preço for "Preço sob confirmação", refere apenas "preço sob confirmação via WhatsApp"), e não inventes descontos, promoções, testemunhos, prazos de entrega nem menções a plataformas externas.`,
   ].join('\n');
 
-  const response = await withMarketingTimeout(
-    ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            headline: { type: Type.STRING },
-            caption: { type: Type.STRING },
-            cta: { type: Type.STRING },
+  const { result: response, modelUsed } = await generateGeminiWithFreeFallback((modelId) =>
+    withMarketingTimeout(
+      ai.models.generateContent({
+        model: modelId,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              headline: { type: Type.STRING },
+              caption: { type: Type.STRING },
+              cta: { type: Type.STRING },
+            },
+            required: ['headline', 'caption', 'cta'],
           },
-          required: ['headline', 'caption', 'cta'],
         },
-      },
-    }),
+      }),
+    ),
   );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
     throw new Error('Resposta vazia ao gerar texto de campanha.');
   }
-  return JSON.parse(rawText) as GeneratedMarketingCopy;
+  const parsed = JSON.parse(rawText) as Omit<GeneratedMarketingCopy, 'modelUsed'>;
+  return {
+    ...parsed,
+    modelUsed,
+  };
 }
 
 export async function generateBoutiqueCampaignImage(params: {

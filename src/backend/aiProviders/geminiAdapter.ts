@@ -39,6 +39,44 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+export const GEMINI_TEXT_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const GEMINI_TEXT_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+
+export function isGeminiRetryableFreeFallbackError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
+  const numericStatus =
+    typeof e.status === 'number'
+      ? e.status
+      : typeof e.statusCode === 'number'
+        ? e.statusCode
+        : typeof e.code === 'number'
+          ? e.code
+          : undefined;
+  if (numericStatus !== undefined) {
+    return numericStatus === 503 || numericStatus === 429;
+  }
+  const msg = typeof e.message === 'string' ? e.message : '';
+  return /\b(?:503|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|rate limit/i.test(
+    msg,
+  );
+}
+
+export async function generateGeminiWithFreeFallback<T>(
+  runModel: (modelId: string) => Promise<T>,
+): Promise<{ result: T; modelUsed: string; usedFallback: boolean }> {
+  try {
+    const result = await runModel(GEMINI_TEXT_PRIMARY_MODEL);
+    return { result, modelUsed: GEMINI_TEXT_PRIMARY_MODEL, usedFallback: false };
+  } catch (err) {
+    if (!isGeminiRetryableFreeFallbackError(err)) {
+      throw err;
+    }
+    const result = await runModel(GEMINI_TEXT_FALLBACK_MODEL);
+    return { result, modelUsed: GEMINI_TEXT_FALLBACK_MODEL, usedFallback: true };
+  }
+}
+
 function isGeminiConfigured(): boolean {
   const key = process.env.GEMINI_API_KEY?.trim();
   return Boolean(key && key !== 'MY_GEMINI_API_KEY');
@@ -79,47 +117,50 @@ export async function analyzeJewelryWithGemini(params: {
     .filter(Boolean)
     .join('\n');
 
-  const response = await withAiTimeout(
-    ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            data: params.imageBase64,
-            mimeType: params.mimeType,
+  const { result: response, modelUsed } = await generateGeminiWithFreeFallback((modelId) =>
+    withAiTimeout(
+      ai.models.generateContent({
+        model: modelId,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                data: params.imageBase64,
+                mimeType: params.mimeType,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              jewelryType: { type: Type.STRING },
+              colors: { type: Type.ARRAY, items: { type: Type.STRING } },
+              shape: { type: Type.STRING },
+              apparentMaterials: { type: Type.ARRAY, items: { type: Type.STRING } },
+              decorativeElements: { type: Type.ARRAY, items: { type: Type.STRING } },
+              preservationChecklist: { type: Type.ARRAY, items: { type: Type.STRING } },
+              artisticDirection: { type: Type.STRING },
+              recommendedSceneId: { type: Type.STRING },
+            },
+            required: [
+              'jewelryType',
+              'colors',
+              'shape',
+              'apparentMaterials',
+              'decorativeElements',
+              'preservationChecklist',
+              'artisticDirection',
+              'recommendedSceneId',
+            ],
           },
         },
-        { text: prompt },
-      ],
-    },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          jewelryType: { type: Type.STRING },
-          colors: { type: Type.ARRAY, items: { type: Type.STRING } },
-          shape: { type: Type.STRING },
-          apparentMaterials: { type: Type.ARRAY, items: { type: Type.STRING } },
-          decorativeElements: { type: Type.ARRAY, items: { type: Type.STRING } },
-          preservationChecklist: { type: Type.ARRAY, items: { type: Type.STRING } },
-          artisticDirection: { type: Type.STRING },
-          recommendedSceneId: { type: Type.STRING },
-        },
-        required: [
-          'jewelryType',
-          'colors',
-          'shape',
-          'apparentMaterials',
-          'decorativeElements',
-          'preservationChecklist',
-          'artisticDirection',
-          'recommendedSceneId',
-        ],
-      },
-    },
-  }));
+      }),
+    ),
+  );
 
   const rawText = (response.text ?? '').trim();
   if (!rawText) {
@@ -131,7 +172,7 @@ export async function analyzeJewelryWithGemini(params: {
     analysis: {
       ...parsed,
       providerId: 'gemini',
-      modelId: 'gemini-4-hydrogen',
+      modelId: modelUsed,
     },
     durationMs: Date.now() - startedAt,
   };
@@ -224,10 +265,14 @@ function createGeminiImageAdapter(config: {
       }
       try {
         const ai = getGeminiClient();
-        await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: 'Responde apenas OK.',
-        });
+        const { modelUsed, usedFallback } = await generateGeminiWithFreeFallback((modelId) =>
+          withAiTimeout(
+            ai.models.generateContent({
+              model: modelId,
+              contents: 'Responde apenas OK.',
+            }),
+          ),
+        );
         return {
           ok: true,
           providerId: 'gemini',
@@ -235,8 +280,9 @@ function createGeminiImageAdapter(config: {
           configured: true,
           statusCode: 200,
           durationMs: Date.now() - startedAt,
-          message:
-            'Ligação Gemini ativa (Análise Vision pronta). Nota: modelos Nano Banana podem exigir quota paga conforme plano da chave.',
+          message: usedFallback
+            ? `Ligação Gemini ativa via fallback gratuito ${modelUsed} (Análise Vision pronta). Nota: modelos Nano Banana podem exigir quota paga.`
+            : `Ligação Gemini ativa (${modelUsed} — Análise Vision pronta). Nota: modelos Nano Banana podem exigir quota paga conforme plano da chave.`,
         };
       } catch (err) {
         return {
@@ -259,7 +305,7 @@ export const GEMINI_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
     pricingMode: 'free_quota_limited',
     pricingNote: 'Sem quota gratuita de imagem — bloqueado sem billing.',
     verifiedStatusNote:
-      'Sem quota gratuita de imagem — bloqueado sem billing (HTTP 429 confirmado no teste). Gemini texto (gemini-4-hydrogen) continua ativo.',
+      'Sem quota gratuita de imagem — bloqueado sem billing (HTTP 429 confirmado no teste). Gemini texto/visão (gemini-2.5-flash com fallback gratuito gemini-2.5-flash-lite) continua ativo.',
     quotaBlockedReason: 'Sem quota gratuita de imagem — bloqueado sem billing.',
   }),
   createGeminiImageAdapter({
