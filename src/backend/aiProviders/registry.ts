@@ -26,6 +26,12 @@ import { GROQ_ADAPTERS } from './groqAdapter.ts';
 import { HUGGINGFACE_IMAGE_ADAPTERS } from './huggingfaceAdapter.ts';
 import { NVIDIA_IMAGE_ADAPTERS } from './nvidiaAdapter.ts';
 import { OPENROUTER_ADAPTERS } from './openrouterAdapter.ts';
+import { OVH_ADAPTERS } from './ovhAdapter.ts';
+import { PIAPI_IMAGE_ADAPTERS } from './piapiAdapter.ts';
+import { PIXELCUT_IMAGE_ADAPTERS } from './pixelcutAdapter.ts';
+import { POLLINATIONS_IMAGE_ADAPTERS } from './pollinationsAdapter.ts';
+import { REQUESTY_ADAPTERS } from './requestyAdapter.ts';
+import { WAVESPEED_IMAGE_ADAPTERS } from './wavespeedAdapter.ts';
 import { ZAI_ADAPTERS } from './zaiAdapter.ts';
 import { verifyImageMagicBytes } from '../imageMagic.ts';
 import {
@@ -35,6 +41,12 @@ import {
 } from './types.ts';
 
 export const ALL_IMAGE_ADAPTERS: ImageProviderAdapter[] = [
+  ...PIXELCUT_IMAGE_ADAPTERS,
+  ...POLLINATIONS_IMAGE_ADAPTERS,
+  ...REQUESTY_ADAPTERS,
+  ...OVH_ADAPTERS,
+  ...WAVESPEED_IMAGE_ADAPTERS,
+  ...PIAPI_IMAGE_ADAPTERS,
   GEMINI_TEXT_VISION_ADAPTER,
   ...ZAI_ADAPTERS,
   ...GROQ_ADAPTERS,

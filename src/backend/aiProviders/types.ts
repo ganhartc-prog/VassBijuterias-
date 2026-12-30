@@ -118,7 +118,13 @@ export class ProviderExecutionError extends Error {
 
 export function isFallbackEligibleStatusCode(statusCode?: number, message?: string): boolean {
   if (typeof statusCode === 'number') {
-    if (statusCode === 402 || statusCode === 404 || statusCode === 408 || statusCode === 429) {
+    if (
+      statusCode === 402 ||
+      statusCode === 403 ||
+      statusCode === 404 ||
+      statusCode === 408 ||
+      statusCode === 429
+    ) {
       return true;
     }
     if (statusCode >= 500 && statusCode <= 599) {
@@ -127,7 +133,7 @@ export function isFallbackEligibleStatusCode(statusCode?: number, message?: stri
     return false;
   }
   const msg = typeof message === 'string' ? message : '';
-  return /\b(?:402|404|408|429|500|502|503|504)\b|payment\s*required|insufficient|credit|quota|rate\s*limit|RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|high demand|overloaded|timed?\s*out|tempo limite|network|fetch failed|ECONNRESET|ETIMEDOUT/i.test(
+  return /\b(?:402|403|404|408|429|500|502|503|504)\b|payment\s*required|forbidden|insufficient|credit|quota|rate\s*limit|RESOURCE_EXHAUSTED|UNAVAILABLE|NOT_FOUND|high demand|overloaded|timed?\s*out|tempo limite|network|fetch failed|ECONNRESET|ETIMEDOUT/i.test(
     msg,
   );
 }
@@ -151,7 +157,7 @@ export function shouldCrossProviderFallback(err: unknown): boolean {
   }
   const statusCode = extractStatusCodeFromError(err);
   const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
-  if (statusCode === 400 || statusCode === 401 || statusCode === 403) {
+  if (statusCode === 400 || statusCode === 401) {
     return false;
   }
   return isFallbackEligibleStatusCode(statusCode, msg);
@@ -194,6 +200,8 @@ export function extractJsonObjectFromModelText(rawText: string): Record<string, 
 }
 
 const ALLOWED_ANALYSIS_PROVIDERS = new Set<ImageProviderId>([
+  'requesty',
+  'ovh',
   'gemini',
   'zai',
   'groq',

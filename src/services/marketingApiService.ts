@@ -219,7 +219,7 @@ export async function editProductPhotoStudio(params: {
   return {
     dataUrl: data.dataUrl,
     mimeType: data.mimeType ?? 'image/png',
-    providerId: data.providerId ?? (params.providerId === 'auto' ? 'bria' : params.providerId),
+    providerId: data.providerId ?? (params.providerId === 'auto' ? 'pixelcut' : params.providerId),
     modelId: data.modelId ?? params.modelId,
     durationMs: data.durationMs ?? 0,
     note: data.note ?? '',

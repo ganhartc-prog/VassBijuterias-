@@ -30,6 +30,44 @@ import {
   OPENROUTER_VISION_PRIMARY_MODEL,
 } from './openrouterAdapter.ts';
 import {
+  analyzeJewelryWithOvh,
+  generateMarketingCopyWithOvh,
+  isOvhConfigured,
+  OVH_DAILY_LIMIT_PER_MODEL,
+  OVH_TEXT_MODEL,
+  OVH_VISION_MODEL,
+} from './ovhAdapter.ts';
+import {
+  isPiApiConfigured,
+  PIAPI_DAILY_LIMIT,
+  PIAPI_KONTEXT_MODEL_ID,
+} from './piapiAdapter.ts';
+import {
+  isPixelcutConfigured,
+  PIXELCUT_DAILY_LIMIT,
+  PIXELCUT_GENERATE_BG_MODEL_ID,
+} from './pixelcutAdapter.ts';
+import {
+  isPollinationsConfigured,
+  POLLINATIONS_DAILY_LIMIT,
+  POLLINATIONS_KLEIN_MODEL,
+  POLLINATIONS_KONTEXT_MODEL,
+} from './pollinationsAdapter.ts';
+import {
+  analyzeJewelryWithRequesty,
+  generateMarketingCopyWithRequesty,
+  isRequestyConfigured,
+  REQUESTY_DAILY_LIMIT,
+  REQUESTY_DAILY_SCOPE,
+  REQUESTY_TEXT_MODEL,
+  REQUESTY_VISION_MODEL,
+} from './requestyAdapter.ts';
+import {
+  isWaveSpeedConfigured,
+  WAVESPEED_DAILY_LIMIT,
+  WAVESPEED_ULTRA_FAST_MODEL,
+} from './wavespeedAdapter.ts';
+import {
   analyzeJewelryWithZai,
   generateMarketingCopyWithZai,
   isZaiConfigured,
@@ -53,6 +91,8 @@ import {
 } from './types.ts';
 
 export const VISION_FALLBACK_ORDER: readonly ImageProviderId[] = [
+  'requesty',
+  'ovh',
   'gemini',
   'zai',
   'groq',
@@ -60,6 +100,8 @@ export const VISION_FALLBACK_ORDER: readonly ImageProviderId[] = [
 ];
 
 export const COPY_FALLBACK_ORDER: readonly ImageProviderId[] = [
+  'requesty',
+  'ovh',
   'gemini',
   'zai',
   'groq',
@@ -70,8 +112,11 @@ export const EDIT_FREE_FALLBACK_CHAIN: ReadonlyArray<{
   providerId: ImageProviderId;
   modelId: string;
 }> = [
-  { providerId: 'bria', modelId: BRIA_MODEL_ID },
-  { providerId: 'clipdrop', modelId: CLIPDROP_MODEL_ID },
+  { providerId: 'pixelcut', modelId: PIXELCUT_GENERATE_BG_MODEL_ID },
+  { providerId: 'pollinations', modelId: POLLINATIONS_KONTEXT_MODEL },
+  { providerId: 'pollinations', modelId: POLLINATIONS_KLEIN_MODEL },
+  { providerId: 'wavespeed', modelId: WAVESPEED_ULTRA_FAST_MODEL },
+  { providerId: 'piapi', modelId: PIAPI_KONTEXT_MODEL_ID },
   { providerId: 'aihorde', modelId: AIHORDE_INPAINTING_MODEL },
   { providerId: 'aihorde', modelId: AIHORDE_SDXL_MODEL },
   { providerId: 'huggingface', modelId: 'black-forest-labs/FLUX.1-Kontext-dev' },
@@ -135,6 +180,24 @@ export async function analyzeJewelryWithFallback(
 }> {
   const writeLog = ctx.writeLog ?? writeAiUsageLogRest;
   const candidates: VisionCandidate[] = overrideCandidates ?? [
+    {
+      providerId: 'requesty',
+      modelId: REQUESTY_VISION_MODEL,
+      pricingMode: 'free_quota_limited',
+      dailyLimit: REQUESTY_DAILY_LIMIT,
+      dailyScope: REQUESTY_DAILY_SCOPE,
+      isConfigured: isRequestyConfigured,
+      run: () => analyzeJewelryWithRequesty(params),
+    },
+    {
+      providerId: 'ovh',
+      modelId: OVH_VISION_MODEL,
+      pricingMode: 'free_tier',
+      dailyLimit: OVH_DAILY_LIMIT_PER_MODEL,
+      dailyScope: `ovh:${OVH_VISION_MODEL}`,
+      isConfigured: isOvhConfigured,
+      run: () => analyzeJewelryWithOvh(params),
+    },
     {
       providerId: 'gemini',
       modelId: GEMINI_TEXT_PRIMARY_MODEL,
@@ -299,6 +362,30 @@ export async function generateMarketingCopyWithFallback(
 }> {
   const writeLog = ctx.writeLog ?? writeAiUsageLogRest;
   const candidates: CopyCandidate[] = overrideCandidates ?? [
+    {
+      providerId: 'requesty',
+      modelId: REQUESTY_TEXT_MODEL,
+      pricingMode: 'free_quota_limited',
+      dailyLimit: REQUESTY_DAILY_LIMIT,
+      dailyScope: REQUESTY_DAILY_SCOPE,
+      isConfigured: isRequestyConfigured,
+      run: async () => {
+        const out = await generateMarketingCopyWithRequesty(params);
+        return { ...out, providerId: 'requesty' as const };
+      },
+    },
+    {
+      providerId: 'ovh',
+      modelId: OVH_TEXT_MODEL,
+      pricingMode: 'free_tier',
+      dailyLimit: OVH_DAILY_LIMIT_PER_MODEL,
+      dailyScope: `ovh:${OVH_TEXT_MODEL}`,
+      isConfigured: isOvhConfigured,
+      run: async () => {
+        const out = await generateMarketingCopyWithOvh(params);
+        return { ...out, providerId: 'ovh' as const };
+      },
+    },
     {
       providerId: 'gemini',
       modelId: GEMINI_TEXT_PRIMARY_MODEL,
@@ -625,16 +712,24 @@ export async function editImageWithFallbackChain(
   }
   const summary = attempts.map((a) => `${a.providerId}: ${a.reason || a.outcome}`).join(' | ');
   throw new ProviderExecutionError({
-    providerId: isBriaConfigured()
-      ? 'bria'
-      : isClipdropConfigured()
-        ? 'clipdrop'
-        : isAiHordeConfigured()
-          ? 'aihorde'
-          : 'huggingface',
-    modelId: BRIA_MODEL_ID,
+    providerId: isPixelcutConfigured()
+      ? 'pixelcut'
+      : isPollinationsConfigured()
+        ? 'pollinations'
+        : isWaveSpeedConfigured()
+          ? 'wavespeed'
+          : isPiApiConfigured()
+            ? 'piapi'
+            : isBriaConfigured()
+              ? 'bria'
+              : isClipdropConfigured()
+                ? 'clipdrop'
+                : isAiHordeConfigured()
+                  ? 'aihorde'
+                  : 'huggingface',
+    modelId: PIXELCUT_GENERATE_BG_MODEL_ID,
     statusCode: 503,
     retryable: false,
-    message: `Nenhum provedor gratuito de edição está disponível no momento (${summary || 'sem chaves ativas'}). Sem fallback pago (teto Bria ${BRIA_DAILY_LIMIT}/dia, Clipdrop ${CLIPDROP_DAILY_LIMIT}/dia).`,
+    message: `Nenhum provedor gratuito de edição está disponível no momento (${summary || 'sem chaves ativas'}). Sem fallback pago (tetos/dia: Pixelcut ${PIXELCUT_DAILY_LIMIT}, Pollinations ${POLLINATIONS_DAILY_LIMIT}, WaveSpeed ${WAVESPEED_DAILY_LIMIT}, PiAPI ${PIAPI_DAILY_LIMIT}, Bria ${BRIA_DAILY_LIMIT}, Clipdrop ${CLIPDROP_DAILY_LIMIT}).`,
   });
 }

@@ -1241,7 +1241,7 @@ export function VassCreativeStudio({
                     Fase A &amp; B — Análise da Peça e Direção
                   </span>
                   <span className="text-[10px] text-[#50382D] truncate">
-                    Gemini → Z.ai → Groq → OpenRouter
+                    Requesty → OVH → Gemini → Z.ai → Groq → OpenRouter
                   </span>
                 </div>
                 <button
@@ -1354,7 +1354,7 @@ export function VassCreativeStudio({
                   className="w-full px-3 py-2.5 rounded-lg bg-[#FAF5EF] border border-[#EBD5C1] text-xs text-[#11100F]"
                 >
                   <option value="auto::free-edit-chain">
-                    Automático Gratuito (Bria → Clipdrop → AI Horde → Hugging Face)
+                    Automático Gratuito (Pixelcut → Pollinations → WaveSpeed → PiAPI → AI Horde → HF)
                   </option>
                   {selectableProviders.map((cap) => {
                     const key = `${cap.providerId}::${cap.modelId}`;
@@ -1376,7 +1376,7 @@ export function VassCreativeStudio({
                     className="accent-[#C49343] mt-0.5"
                   />
                   <span>
-                    Fallback automático apenas entre provedores gratuitos em 429/402/5xx (nunca
+                    Fallback automático apenas entre provedores gratuitos em 402/403/429/5xx (nunca
                     para pagos).
                   </span>
                 </label>
@@ -1404,9 +1404,10 @@ export function VassCreativeStudio({
                       </span>
                     </div>
                     <p className="text-[#50382D]">
-                      Ordem: Bria (5/dia) → Clipdrop (5/dia) → AI Horde (Open RAIL-M/++-M, 40/dia)
-                      → Hugging Face (FLUX.1-Kontext-dev). Saltará automaticamente chaves ausentes,
-                      402 ou tetos diários.
+                      Ordem: Pixelcut (5/dia) → Pollinations Kontext/Klein (20/dia) → WaveSpeed
+                      (5/dia) → PiAPI (5/dia) → AI Horde (Open RAIL-M/++-M, 40/dia) → Hugging Face
+                      (FLUX.1-Kontext-dev). Saltará automaticamente chaves em falta, 402/403/429 ou
+                      tetos diários.
                     </p>
                   </div>
                 ) : (
@@ -1739,7 +1740,7 @@ export function VassCreativeStudio({
 
               <div>
                 <label className="block text-xs font-semibold text-[#50382D] mb-1">
-                  Tom do Texto (Gemini → Z.ai → Groq → OpenRouter)
+                  Tom do Texto (Requesty → OVH → Gemini → Z.ai → Groq → OpenRouter)
                 </label>
                 <input
                   type="text"
@@ -2081,24 +2082,25 @@ export function VassCreativeStudio({
               <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
                 <p className="font-semibold text-[#11100F]">Visão (Fase A/B)</p>
                 <p className="text-[#50382D]">
-                  Gemini (<code className="text-[10px]">gemini-3.5-flash-lite</code>) → Z.ai (
-                  <code className="text-[10px]">glm-4.6v-flash</code>) → Groq (
-                  <code className="text-[10px]">qwen/qwen3.8-27b</code>) → OpenRouter (
-                  <code className="text-[10px]">:free</code>)
+                  Requesty (<code className="text-[10px]">gemma-4-31b-it</code>) → OVH (
+                  <code className="text-[10px]">qwen3-vl-30b-a3b</code>, anónimo 2/min) → Gemini (
+                  <code className="text-[10px]">gemini-3.5-flash-lite</code>) → Z.ai (
+                  <code className="text-[10px]">glm-4.6v-flash</code>) → Groq → OpenRouter
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
                 <p className="font-semibold text-[#11100F]">Copy / Texto (Compositor)</p>
                 <p className="text-[#50382D]">
-                  Gemini → Z.ai (<code className="text-[10px]">glm-4.7-flash</code>) → Groq (
-                  <code className="text-[10px]">openai/gpt-oss-120b</code>) → OpenRouter (
-                  <code className="text-[10px]">:free</code>)
+                  Requesty (<code className="text-[10px]">gemma-4-31b-it</code>) → OVH (
+                  <code className="text-[10px]">Qwen3.5-9B</code>, anónimo 2/min) → Gemini → Z.ai (
+                  <code className="text-[10px]">glm-4.7-flash</code>) → Groq → OpenRouter
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#FAF5EF] border border-[#EBD5C1] space-y-1">
                 <p className="font-semibold text-[#11100F]">Edição de Fundo (Fase C)</p>
                 <p className="text-[#50382D]">
-                  Bria (5/dia) → Clipdrop (5/dia) → AI Horde (Open RAIL-M/++-M) → Hugging Face (
+                  Pixelcut (5/dia) → Pollinations Kontext/Klein (20/dia) → WaveSpeed (5/dia) →
+                  PiAPI (5/dia) → AI Horde (Open RAIL-M/++-M) → Hugging Face (
                   <code className="text-[10px]">FLUX.1-Kontext-dev</code>)
                 </p>
               </div>
@@ -2113,8 +2115,10 @@ export function VassCreativeStudio({
                   Capacidades Verificadas por Provider &amp; Modelo
                 </h3>
                 <p className="text-xs text-[#50382D]">
-                  Testes de ligação de Bria e Clipdrop validam apenas presença/formato sem gastar
-                  créditos finitos; Groq, OpenRouter e AI Horde usam endpoints gratuitos sem custo.
+                  Testes de ligação de Pixelcut, WaveSpeed, PiAPI, Bria e Clipdrop validam apenas
+                  presença/formato (0 créditos); Pollinations usa <code>/account/key</code> (0
+                  pollen); Requesty, OVH, Groq, OpenRouter e AI Horde usam endpoints gratuitos sem
+                  consumo.
                 </p>
               </div>
               <button

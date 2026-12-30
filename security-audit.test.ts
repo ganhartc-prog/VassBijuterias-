@@ -87,6 +87,43 @@ import {
   clampAiHordeDenoisingStrength,
 } from './src/backend/aiProviders/aihordeAdapter.ts';
 import {
+  assertPixelcutAllowedModel,
+  PIXELCUT_DAILY_LIMIT,
+  PIXELCUT_GENERATE_BG_MODEL_ID,
+  PIXELCUT_REMOVE_BG_MODEL_ID,
+} from './src/backend/aiProviders/pixelcutAdapter.ts';
+import {
+  assertPollinationsAllowedModel,
+  POLLINATIONS_DAILY_LIMIT,
+  POLLINATIONS_KLEIN_MODEL,
+  POLLINATIONS_KONTEXT_MODEL,
+  POLLINATIONS_SCHNELL_MODEL,
+} from './src/backend/aiProviders/pollinationsAdapter.ts';
+import {
+  assertRequestyAllowedModel,
+  REQUESTY_DAILY_LIMIT,
+  REQUESTY_VISION_MODEL,
+} from './src/backend/aiProviders/requestyAdapter.ts';
+import {
+  assertOvhAllowedModel,
+  checkAndRecordOvhAnonymousRateLimit,
+  OVH_DAILY_LIMIT_PER_MODEL,
+  OVH_TEXT_MODEL,
+  OVH_VISION_MODEL,
+  resetOvhRateLimitsForTests,
+} from './src/backend/aiProviders/ovhAdapter.ts';
+import {
+  assertWaveSpeedAllowedModel,
+  WAVESPEED_DAILY_LIMIT,
+  WAVESPEED_DEV_MODEL,
+  WAVESPEED_PRO_MODEL,
+  WAVESPEED_ULTRA_FAST_MODEL,
+} from './src/backend/aiProviders/wavespeedAdapter.ts';
+import {
+  PIAPI_DAILY_LIMIT,
+  PIAPI_KONTEXT_MODEL_ID,
+} from './src/backend/aiProviders/piapiAdapter.ts';
+import {
   buildCombinedEditPrompt,
   ProviderExecutionError,
   redactSensitiveErrorMessage,
@@ -1878,9 +1915,9 @@ async function runSecurityAuditTests(): Promise<void> {
         'Bria deve receber base64 cru sem prefixo data:image/',
       );
 
-      // 15e. Cadeia de fallback Visão e Copy: Gemini -> Z.ai -> Groq -> OpenRouter (pula ausentes, 429, 402 e 5xx; nunca para pagos)
-      assert.deepEqual(VISION_FALLBACK_ORDER, ['gemini', 'zai', 'groq', 'openrouter']);
-      assert.deepEqual(COPY_FALLBACK_ORDER, ['gemini', 'zai', 'groq', 'openrouter']);
+      // 15e. Cadeia de fallback Visão e Copy: Requesty -> OVH -> Gemini -> Z.ai -> Groq -> OpenRouter (pula ausentes, 402, 403, 429 e 5xx; nunca para pagos)
+      assert.deepEqual(VISION_FALLBACK_ORDER, ['requesty', 'ovh', 'gemini', 'zai', 'groq', 'openrouter']);
+      assert.deepEqual(COPY_FALLBACK_ORDER, ['requesty', 'ovh', 'gemini', 'zai', 'groq', 'openrouter']);
 
       const visionLogCalls: string[] = [];
       const visionFallbackRes = await analyzeJewelryWithFallback(
@@ -2086,37 +2123,62 @@ async function runSecurityAuditTests(): Promise<void> {
         throw new Error(`Fetch inesperado em teste de edição: ${url}`);
       }) as typeof fetch;
 
-      assert.equal(EDIT_FREE_FALLBACK_CHAIN[0].providerId, 'bria');
-      assert.equal(EDIT_FREE_FALLBACK_CHAIN[1].providerId, 'clipdrop');
-      assert.equal(EDIT_FREE_FALLBACK_CHAIN[2].providerId, 'aihorde');
-      assert.equal(EDIT_FREE_FALLBACK_CHAIN[4].providerId, 'huggingface');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[0].providerId, 'pixelcut');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[1].providerId, 'pollinations');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[1].modelId, POLLINATIONS_KONTEXT_MODEL);
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[2].providerId, 'pollinations');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[2].modelId, POLLINATIONS_KLEIN_MODEL);
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[3].providerId, 'wavespeed');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[4].providerId, 'piapi');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[5].providerId, 'aihorde');
+      assert.equal(EDIT_FREE_FALLBACK_CHAIN[7].providerId, 'huggingface');
 
-      const chainEditResult = await editImageWithFallbackChain(
-        {
-          startFrom: 'auto',
-          autoFallback: true,
-          allowPaidProviders: false,
-          maxUploadBytes: 5 * 1024 * 1024,
-          editRequest: {
-            imageBase64: Buffer.from('fake-img').toString('base64'),
-            mimeType: 'image/png',
-            maskBase64: Buffer.from('fake-mask').toString('base64'),
-            denoisingStrength: 0.9, // deve ser limitado a 0.35!
-            sceneName: 'Champagne Studio',
-            sceneHint: 'Mármore creme',
-            artisticDirection: 'Fundo suave',
+      // Mantém teste direto da Bria 402 -> AI Horde usando startFrom explícito
+      const savedSubKeys = {
+        PIXELCUT_API_KEY: process.env.PIXELCUT_API_KEY,
+        POLLINATIONS_API_KEY: process.env.POLLINATIONS_API_KEY,
+        WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+        PIAPI_API_KEY: process.env.PIAPI_API_KEY,
+      };
+      delete process.env.PIXELCUT_API_KEY;
+      delete process.env.POLLINATIONS_API_KEY;
+      delete process.env.WAVESPEED_API_KEY;
+      delete process.env.PIAPI_API_KEY;
+
+      let chainEditResult;
+      try {
+        chainEditResult = await editImageWithFallbackChain(
+          {
+            startFrom: { providerId: 'bria', modelId: BRIA_MODEL_ID },
+            autoFallback: true,
+            allowPaidProviders: false,
+            maxUploadBytes: 5 * 1024 * 1024,
+            editRequest: {
+              imageBase64: Buffer.from('fake-img').toString('base64'),
+              mimeType: 'image/png',
+              maskBase64: Buffer.from('fake-mask').toString('base64'),
+              denoisingStrength: 0.9, // deve ser limitado a 0.35!
+              sceneName: 'Champagne Studio',
+              sceneHint: 'Mármore creme',
+              artisticDirection: 'Fundo suave',
+            },
           },
-        },
-        {
-          idToken: 'fake-tok',
-          performedByUid: 'admin-1',
-          performedByEmail: 'rotaao.inc@gmail.com',
-          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
-          writeLog: async (entry) => {
-            editLogs.push(`${entry.providerId}:${entry.status}`);
+          {
+            idToken: 'fake-tok',
+            performedByUid: 'admin-1',
+            performedByEmail: 'rotaao.inc@gmail.com',
+            dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+            writeLog: async (entry) => {
+              editLogs.push(`${entry.providerId}:${entry.status}`);
+            },
           },
-        },
-      );
+        );
+      } finally {
+        for (const [k, v] of Object.entries(savedSubKeys)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
 
       assert.equal(chainEditResult.providerId, 'aihorde');
       assert.equal(chainEditResult.modelId, AIHORDE_INPAINTING_MODEL);
@@ -2135,7 +2197,13 @@ async function runSecurityAuditTests(): Promise<void> {
           ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'aihorde') &&
           ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'zai') &&
           ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'groq') &&
-          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'openrouter'),
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'openrouter') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'pixelcut') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'pollinations') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'requesty') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'ovh') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'wavespeed') &&
+          ALL_IMAGE_ADAPTERS.some((a) => a.providerId === 'piapi'),
       );
     } finally {
       globalThis.fetch = originalFetchStudio;
@@ -2274,6 +2342,324 @@ async function runSecurityAuditTests(): Promise<void> {
         globalThis.fetch = prevFetch;
         if (savedZaiKey === undefined) delete process.env.ZAI_API_KEY;
         else process.env.ZAI_API_KEY = savedZaiKey;
+      }
+    }
+
+    // 16) Suite dos 6 novos provedores substitutos gratuitos (Pixelcut, Pollinations, Requesty, OVH, WaveSpeed, PiAPI)
+    const savedNewEnv: Record<string, string | undefined> = {
+      PIXELCUT_API_KEY: process.env.PIXELCUT_API_KEY,
+      POLLINATIONS_API_KEY: process.env.POLLINATIONS_API_KEY,
+      REQUESTY_API_KEY: process.env.REQUESTY_API_KEY,
+      WAVESPEED_API_KEY: process.env.WAVESPEED_API_KEY,
+      PIAPI_API_KEY: process.env.PIAPI_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+      ZAI_API_KEY: process.env.ZAI_API_KEY,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+      OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+    };
+    const prevFetch16 = globalThis.fetch;
+    try {
+      // 16a. Allowlists estritas (rejeita paid_only e modelos desconhecidos)
+      assert.equal(assertPixelcutAllowedModel(PIXELCUT_GENERATE_BG_MODEL_ID), PIXELCUT_GENERATE_BG_MODEL_ID);
+      assert.equal(assertPixelcutAllowedModel(PIXELCUT_REMOVE_BG_MODEL_ID), PIXELCUT_REMOVE_BG_MODEL_ID);
+      assert.throws(() => assertPixelcutAllowedModel('pixelcut/paid-pro'), /allowlist/i);
+
+      assert.equal(assertPollinationsAllowedModel(POLLINATIONS_KONTEXT_MODEL, true), POLLINATIONS_KONTEXT_MODEL);
+      assert.equal(assertPollinationsAllowedModel(POLLINATIONS_KLEIN_MODEL, true), POLLINATIONS_KLEIN_MODEL);
+      assert.equal(assertPollinationsAllowedModel(POLLINATIONS_SCHNELL_MODEL, false), POLLINATIONS_SCHNELL_MODEL);
+      assert.throws(
+        () => assertPollinationsAllowedModel(POLLINATIONS_SCHNELL_MODEL, true),
+        /txt2img/i,
+        'flux.1-schnell não deve ser aceite para edição com referência',
+      );
+      assert.throws(
+        () => assertPollinationsAllowedModel('black-forest-labs/flux.2-pro', true),
+        /paid_only/i,
+        'Modelos paid_only=true devem ser rejeitados na Pollinations',
+      );
+      assert.throws(
+        () => assertPollinationsAllowedModel('black-forest-labs/flux.2-max', true),
+        /paid_only/i,
+      );
+
+      assert.equal(assertRequestyAllowedModel(REQUESTY_VISION_MODEL), REQUESTY_VISION_MODEL);
+      assert.throws(() => assertRequestyAllowedModel('openai/gpt-5'), /allowlist/i);
+
+      assert.equal(assertOvhAllowedModel(OVH_VISION_MODEL), OVH_VISION_MODEL);
+      assert.equal(assertOvhAllowedModel(OVH_TEXT_MODEL), OVH_TEXT_MODEL);
+      assert.throws(() => assertOvhAllowedModel('unknown/paid-model'), /allowlist/i);
+
+      assert.equal(assertWaveSpeedAllowedModel(WAVESPEED_ULTRA_FAST_MODEL), WAVESPEED_ULTRA_FAST_MODEL);
+      assert.equal(assertWaveSpeedAllowedModel(WAVESPEED_DEV_MODEL), WAVESPEED_DEV_MODEL);
+      assert.equal(assertWaveSpeedAllowedModel(WAVESPEED_PRO_MODEL), WAVESPEED_PRO_MODEL);
+      assert.throws(() => assertWaveSpeedAllowedModel('wavespeed-ai/paid-video'), /allowlist/i);
+
+      // 16b. Tetos diários internos exatos + estados missing_key / ready sem secret
+      assert.equal(PIXELCUT_DAILY_LIMIT, 5);
+      assert.equal(POLLINATIONS_DAILY_LIMIT, 20);
+      assert.equal(REQUESTY_DAILY_LIMIT, 100);
+      assert.equal(OVH_DAILY_LIMIT_PER_MODEL, 40);
+      assert.equal(WAVESPEED_DAILY_LIMIT, 5);
+      assert.equal(PIAPI_DAILY_LIMIT, 5);
+
+      delete process.env.REQUESTY_API_KEY;
+      delete process.env.WAVESPEED_API_KEY;
+      const reqCap = resolveAdapterCapability(findAdapter('requesty', REQUESTY_VISION_MODEL)!, false, false);
+      const wsCap = resolveAdapterCapability(findAdapter('wavespeed', WAVESPEED_ULTRA_FAST_MODEL)!, false, false);
+      const ovhVisionCap = resolveAdapterCapability(findAdapter('ovh', OVH_VISION_MODEL)!, false, false);
+      assert.equal(reqCap.availability, 'missing_key');
+      assert.equal(wsCap.availability, 'missing_key');
+      assert.equal(ovhVisionCap.availability, 'ready', 'OVH anónimo não exige secret');
+
+      // 16c. Rate limiter interno OVH anónimo (2 req/min/modelo -> 3.º pedido gera HTTP 429 retryable)
+      resetOvhRateLimitsForTests();
+      const baseMs = 1_700_000_000_000;
+      checkAndRecordOvhAnonymousRateLimit(OVH_VISION_MODEL, baseMs);
+      checkAndRecordOvhAnonymousRateLimit(OVH_VISION_MODEL, baseMs + 10_000);
+      assert.throws(
+        () => checkAndRecordOvhAnonymousRateLimit(OVH_VISION_MODEL, baseMs + 20_000),
+        (err: unknown) =>
+          err instanceof ProviderExecutionError && err.statusCode === 429 && err.retryable === true,
+      );
+      // Após 60s libera janela
+      checkAndRecordOvhAnonymousRateLimit(OVH_VISION_MODEL, baseMs + 61_000);
+      resetOvhRateLimitsForTests();
+
+      // 16d. Health checks sem gasto de créditos finitos
+      process.env.PIXELCUT_API_KEY = 'pixelcut_test_key_valid_001';
+      process.env.POLLINATIONS_API_KEY = 'poll_test_key_valid_001';
+      process.env.PIAPI_API_KEY = 'piapi_test_key_valid_001';
+      let calledGenEndpoint = false;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('/v1/generate-background') || u.includes('/v1/images/edits') || u.includes('/api/v1/task')) {
+          calledGenEndpoint = true;
+          throw new Error('Health-check nunca deve chamar endpoint de geração');
+        }
+        if (u.includes('gen.pollinations.ai/account/key')) {
+          return new Response(JSON.stringify({ valid: true, remaining: 0.25 }), { status: 200 });
+        }
+        if (u.includes('oai.endpoints.kepler.ai.cloud.ovh.net/v1/models')) {
+          return new Response(
+            JSON.stringify({ data: [{ id: OVH_VISION_MODEL }, { id: OVH_TEXT_MODEL }] }),
+            { status: 200 },
+          );
+        }
+        throw new Error(`URL inesperada em health-check 16d: ${u}`);
+      }) as typeof fetch;
+
+      const pxHealth = await findAdapter('pixelcut', PIXELCUT_GENERATE_BG_MODEL_ID)!.healthCheck();
+      const pollHealth = await findAdapter('pollinations', POLLINATIONS_KONTEXT_MODEL)!.healthCheck();
+      const piHealth = await findAdapter('piapi', PIAPI_KONTEXT_MODEL_ID)!.healthCheck();
+      const ovhHealth = await findAdapter('ovh', OVH_VISION_MODEL)!.healthCheck();
+      const reqHealth = await findAdapter('requesty', REQUESTY_VISION_MODEL)!.healthCheck();
+      const wsHealth = await findAdapter('wavespeed', WAVESPEED_ULTRA_FAST_MODEL)!.healthCheck();
+
+      assert.equal(pxHealth.ok, true);
+      assert.match(pxHealth.message, /0 créditos/i);
+      assert.equal(pollHealth.ok, true);
+      assert.match(pollHealth.message, /\/account\/key/i);
+      assert.equal(piHealth.ok, true);
+      assert.match(piHealth.message, /0 créditos/i);
+      assert.equal(ovhHealth.ok, true);
+      assert.equal(reqHealth.ok, false);
+      assert.match(reqHealth.message, /Turnstile/i);
+      assert.equal(wsHealth.ok, false);
+      assert.match(wsHealth.message, /Turnstile/i);
+      assert.equal(calledGenEndpoint, false);
+
+      // 16e. Fallback imediato edição: Pixelcut (403) -> Pollinations Kontext (429) -> Pollinations Klein (402) -> WaveSpeed (missing) -> PiAPI (polling + descarga imediata data URL)
+      const edit16Logs: string[] = [];
+      let piApiPolls = 0;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('api.developer.pixelcut.ai')) {
+          return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
+        }
+        if (u.includes('gen.pollinations.ai/v1/images/edits')) {
+          if (edit16Logs.some((l) => l.startsWith('pollinations:'))) {
+            return new Response(JSON.stringify({ error: 'Insufficient pollen balance' }), { status: 402 });
+          }
+          return new Response(JSON.stringify({ error: 'Rate limit exceeded' }), { status: 429 });
+        }
+        if (u === 'https://api.piapi.ai/api/v1/task') {
+          return new Response(
+            JSON.stringify({ data: { task_id: 'pi_task_99', status: 'pending' } }),
+            { status: 200 },
+          );
+        }
+        if (u === 'https://api.piapi.ai/api/v1/task/pi_task_99') {
+          piApiPolls += 1;
+          return new Response(
+            JSON.stringify({
+              data: {
+                task_id: 'pi_task_99',
+                status: 'completed',
+                output: { image_url: 'https://img.theapi.app/temp/pi_out_99.png' },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (u === 'https://img.theapi.app/temp/pi_out_99.png') {
+          return new Response(Buffer.from('fake-piapi-png'), {
+            status: 200,
+            headers: { 'Content-Type': 'image/png' },
+          });
+        }
+        throw new Error(`Fetch inesperado em teste 16e: ${u}`);
+      }) as typeof fetch;
+
+      const edit16Res = await editImageWithFallbackChain(
+        {
+          startFrom: 'auto',
+          autoFallback: true,
+          allowPaidProviders: false,
+          maxUploadBytes: 5 * 1024 * 1024,
+          editRequest: {
+            imageBase64: Buffer.from('fake-jewelry').toString('base64'),
+            mimeType: 'image/png',
+            sceneName: 'Champagne Studio',
+            sceneHint: 'Mármore quente',
+            artisticDirection: 'Preservar peça original.',
+          },
+        },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+          writeLog: async (entry) => {
+            edit16Logs.push(`${entry.providerId}:${entry.status}`);
+          },
+        },
+      );
+      assert.equal(edit16Res.providerId, 'piapi');
+      assert.equal(edit16Res.modelId, PIAPI_KONTEXT_MODEL_ID);
+      assert.equal(edit16Res.fallbackUsed, true);
+      assert.ok(edit16Res.dataUrl.startsWith('data:image/png;base64,'), 'URL temporária PiAPI deve ser guardada como data URL imediata');
+      assert.ok(piApiPolls >= 1);
+      assert.deepEqual(edit16Logs, [
+        'pixelcut:error',
+        'pollinations:error',
+        'pollinations:blocked_cost_control',
+      ]);
+
+      // 16f. Fallback imediato Copy PT: Requesty (403) -> OVH Qwen3.5-9B (OK)
+      process.env.REQUESTY_API_KEY = 'req_test_key_valid_001';
+      resetOvhRateLimitsForTests();
+      const copy16Logs: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('router.requesty.ai')) {
+          return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 });
+        }
+        if (u.includes('oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions')) {
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content:
+                      '{"headline":"Elegância Vass","caption":"Brincos disponíveis em Caála com pagamento Multicaixa Express.","cta":"Pedir no WhatsApp"}',
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        throw new Error(`Fetch inesperado em teste 16f: ${u}`);
+      }) as typeof fetch;
+
+      const copy16Res = await generateMarketingCopyWithFallback(
+        { productName: 'Brincos Sol', categoryName: 'Brincos', priceAoaFormatted: 'Preço sob confirmação', tone: 'Editorial' },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+          writeLog: async (entry) => {
+            copy16Logs.push(`${entry.providerId}:${entry.status}`);
+          },
+        },
+      );
+      assert.equal(copy16Res.providerId, 'ovh');
+      assert.equal(copy16Res.modelUsed, OVH_TEXT_MODEL);
+      assert.deepEqual(copy16Logs, ['requesty:error']);
+
+      // 16g. Fallback imediato Visão: Requesty (missing_key) -> OVH qwen3-vl-30b-a3b (429) -> Gemini (OK)
+      delete process.env.REQUESTY_API_KEY;
+      process.env.GEMINI_API_KEY = 'AIzaTestFakeKeyValue1234567890';
+      resetOvhRateLimitsForTests();
+      const vision16Logs: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input.toString();
+        if (u.includes('oai.endpoints.kepler.ai.cloud.ovh.net')) {
+          return new Response(JSON.stringify({ error: 'Too many requests' }), { status: 429 });
+        }
+        if (u.includes('generativelanguage.googleapis.com')) {
+          return new Response(
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          jewelryType: 'Pulseira dourada',
+                          colors: ['dourado'],
+                          shape: 'circular',
+                          apparentMaterials: ['metal dourado'],
+                          decorativeElements: ['elos polidos'],
+                          preservationChecklist: ['Preservar elos'],
+                          artisticDirection: 'Luz quente suave.',
+                          recommendedSceneId: 'champagne_studio',
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        throw new Error(`Fetch inesperado em teste 16g: ${u}`);
+      }) as typeof fetch;
+
+      const vision16Res = await analyzeJewelryWithFallback(
+        { imageBase64: Buffer.from('img').toString('base64'), mimeType: 'image/png', sceneName: 'Champagne', sceneHint: 'Mármore' },
+        {
+          idToken: 'fake-tok',
+          performedByUid: 'admin-1',
+          performedByEmail: 'rotaao.inc@gmail.com',
+          dailyQuotaDeps: { getDoc: async () => null, commitTx: async () => {} },
+          writeLog: async (entry) => {
+            vision16Logs.push(`${entry.providerId}:${entry.status}`);
+          },
+        },
+      );
+      assert.equal(vision16Res.analysis.providerId, 'gemini');
+      assert.deepEqual(vision16Logs, ['ovh:error']);
+
+      // 16h. Garante que src/worker.ts sincroniza os 5 novos nomes de secret
+      const workerSource = fs.readFileSync(path.join(process.cwd(), 'src/worker.ts'), 'utf8');
+      for (const secretName of [
+        'PIXELCUT_API_KEY',
+        'POLLINATIONS_API_KEY',
+        'REQUESTY_API_KEY',
+        'WAVESPEED_API_KEY',
+        'PIAPI_API_KEY',
+      ]) {
+        assert.ok(workerSource.includes(`'${secretName}'`), `worker.ts deve sincronizar ${secretName}`);
+      }
+    } finally {
+      globalThis.fetch = prevFetch16;
+      resetOvhRateLimitsForTests();
+      for (const [k, v] of Object.entries(savedNewEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
       }
     }
 

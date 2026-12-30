@@ -1720,7 +1720,7 @@ export async function handleStudioEdit(
 
     const gate = await enforceStudioQuotaGate({
       idToken: user.idToken,
-      providerId: adapter?.providerId ?? 'bria',
+      providerId: adapter?.providerId ?? 'pixelcut',
       modelId: adapter?.modelId ?? 'free-edit-chain',
       phase: 'edit',
       pricingMode: adapter?.pricingMode ?? 'free_quota_limited',
@@ -1786,7 +1786,7 @@ export async function handleStudioEdit(
     const errProvider =
       error instanceof ProviderExecutionError
         ? error.providerId
-        : (adapter?.providerId ?? 'bria');
+        : (adapter?.providerId ?? 'pixelcut');
     const errModel =
       error instanceof ProviderExecutionError
         ? error.modelId
